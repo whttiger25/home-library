@@ -696,3 +696,49 @@ table.compare td.num {
   bottom: calc(70px + env(safe-area-inset-bottom));
   text-shadow: 0 1px 3px #000;
 }
+
+.filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 10px;
+  align-items: end;
+}
+select.auto {
+  width: auto;
+}
+.chip-button {
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  white-space: normal;
+  text-align: left;
+}
+button.full {
+  width: 100%;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+.list.series {
+  display: grid;
+  gap: 8px;
+}
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+.summary-grid .card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 4px;
+}
+.summary-grid strong {
+  font-size: 1.4rem;
+}
+.change-item {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+}

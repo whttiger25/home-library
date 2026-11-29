@@ -87,7 +87,16 @@ books.get('/books/:id', async (c) => {
   if (!row) return c.json({ error: 'not found' }, 404);
   const work = await first<Record<string, unknown>>(c.env.DB, 'SELECT * FROM works WHERE id = ?', row.work_id);
   const copy = await first<Record<string, unknown>>(c.env.DB, 'SELECT * FROM copies WHERE id = ?', id);
-  const photo = row.photo_id ? await first<{ id: number; width: number; height: number }>(c.env.DB, 'SELECT id, width, height FROM photos WHERE id = ?', row.photo_id) : null;
+  const photo = row.photo_id
+    ? await first<{ id: number; width: number; height: number; created_at: string }>(c.env.DB, 'SELECT id, width, height, created_at FROM photos WHERE id = ?', row.photo_id)
+    : null;
+  const crop = row.placement_id
+    ? await first<{ key: string; x: number; y: number; w: number; h: number; px_w: number; px_h: number }>(
+        c.env.DB,
+        'SELECT pc.key, pc.x, pc.y, pc.w, pc.h, pc.px_w, pc.px_h FROM placements p JOIN photo_crops pc ON pc.id = p.crop_id WHERE p.id = ? AND pc.key IS NOT NULL',
+        row.placement_id,
+      )
+    : null;
   const history = await all(
     c.env.DB,
     `SELECT p.seen_at, p.current, s.idx AS shelf, b.name AS bookcase, r.name AS room
@@ -100,6 +109,7 @@ books.get('/books/:id', async (c) => {
     work: work && { ...work, authors: parseJson(work.authors, []), subjects: parseJson(work.subjects, []), themes: parseJson(work.themes, []) },
     copy: copy && { ...copy, tags: parseJson(copy.tags, []) },
     photo,
+    crop,
     history,
   });
 });

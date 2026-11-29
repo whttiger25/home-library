@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { Candidate } from '../../shared/types';
 import { api } from '../api';
+import { reloadCatalog } from '../catalog';
 import { CandidateList, FallbackPanel } from '../components/Lookup';
 import { useLibrary } from './Library';
 
@@ -31,6 +32,7 @@ export function AddBook() {
         method: 'POST',
         json: { candidate: chosen, shelf_id: shelfId, position: position ? Number(position) : null },
       });
+      reloadCatalog();
       nav(`/books/${r.copy_id}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

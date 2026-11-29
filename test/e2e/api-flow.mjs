@@ -187,4 +187,66 @@ const wonder = await call(`/books/${added.copy_id}`);
 check(wonder.summary.title === 'Wonder' && wonder.summary.location?.shelf === 2, 'hand-added book kept its shelf');
 check((await call('/books')).books.length === 2, `only hand-added and personal-note copies remain`);
 
+// ------------------------------------------------------------------ Phase 2
+console.log('phase 2: a missing book turns up in a new scan');
+const signedBefore = (await call('/catalog')).books.find((x) => x.title === 'Matilda' && x.notes === 'Signed copy');
+check(signedBefore && !signedBefore.location, 'the signed Matilda has no shelf after its photos were deleted');
+const p2a = await scanPhoto("Entire bookcase #1 in Hannah's room");
+let cat = (await call('/catalog')).books;
+const signed = cat.find((x) => x.copy_id === signedBefore.copy_id);
+check(signed.location?.photo_id === p2a.id, 'the same signed copy was found again (no duplicate)');
+check(cat.filter((x) => x.title === 'Matilda').length === 2, 'two Matildas: the found copy plus the second shelf');
+
+console.log('phase 2: catalog, colours, ask');
+check(cat.every((x) => 'last_seen' in x && 'spine_color' in x), 'catalog has the Phase 2 fields');
+const need = await call('/placements/needing-color');
+check(need.items.length >= 4 && need.items[0].bbox, `${need.items.length} spines need a colour`);
+await call('/placements/colors', { method: 'POST', json: { items: need.items.map((x) => ({ id: x.id, color: 'red' })) } });
+check((await call('/placements/needing-color')).items.length === 0, 'colours saved');
+cat = (await call('/catalog')).books;
+check(cat.some((x) => x.spine_color === 'red'), 'colour shows in the catalog');
+const asked = await call('/ask', { method: 'POST', json: { question: 'where is matilda' } });
+check(asked.matches.length === 2 && asked.matches.every((m) => m.title === 'Matilda' && m.location), `ask found ${asked.matches.length} Matildas with locations`);
+check((await call('/me')).models.ask === 'claude-haiku-5-5', 'ask runs on Haiku by default');
+await call('/ask', { method: 'POST', json: { question: '' } }).then(() => check(false, 'empty question rejected'), () => check(true, 'empty question rejected'));
+
+console.log('phase 2: rescan summary and decisions');
+let rq2 = await call('/review');
+const thomas1 = rq2.items.find((i) => i.read_title === 'Thomas the Tank Engine' && i.shelf === 1);
+await call(`/review/${thomas1.id}/resolve`, { method: 'POST', json: { action: 'accept', candidate: thomas1.candidates[0] } });
+const thomasCopy = (await call('/catalog')).books.find((x) => x.title === 'Thomas the Tank Engine').copy_id;
+const p2b = await scanPhoto("Bookcase #1 Hannah's room, shelf 1");
+check(p2b.photo.replaced > 0, 'rescan is flagged as replacing earlier sightings');
+let ch = await call(`/photos/${p2b.id}/changes`);
+check(ch.unchanged >= 2 && ch.not_seen.some((n) => n.copy_id === thomasCopy), `changes: ${ch.unchanged} unchanged, not seen: ${ch.not_seen.map((n) => n.title).join(', ')}`);
+await call(`/copies/${thomasCopy}/not-seen`, { method: 'POST', json: { action: 'loaned', loaned_to: 'Sam' } });
+cat = (await call('/catalog')).books;
+check(cat.find((x) => x.copy_id === thomasCopy).status === 'loaned' && cat.find((x) => x.copy_id === thomasCopy).loaned_to === 'Sam', 'marked as loaned to Sam');
+
+console.log('phase 2: the loaned book comes back, on a different bookcase');
+const p2c = await scanPhoto('Entire bookcase #2 in Living room');
+check(p2c.parsed.room_name === 'Living room' && p2c.parsed.bookcase_name === 'Bookcase #2', 'new room and bookcase');
+rq2 = await call('/review');
+const thomas2 = rq2.items.find((i) => i.read_title === 'Thomas the Tank Engine' && i.room === 'Living room');
+await call(`/review/${thomas2.id}/resolve`, { method: 'POST', json: { action: 'accept', candidate: thomas2.candidates[0] } });
+cat = (await call('/catalog')).books;
+const back = cat.find((x) => x.copy_id === thomasCopy);
+check(back.status === 'on_shelf' && !back.loaned_to && back.location?.bookcase === 'Bookcase #2', 'same copy, back on a shelf, loan cleared');
+check(cat.filter((x) => x.title === 'Thomas the Tank Engine').length === 1, 'no duplicate Thomas');
+ch = await call(`/photos/${p2c.id}/changes`);
+check(ch.moved.some((m) => m.copy_id === thomasCopy && m.from.bookcase === 'Bookcase #1' && m.to.bookcase === 'Bookcase #2'), 'changes show it moved from Bookcase #1 to Bookcase #2');
+
+console.log('phase 2: "still here"');
+const p2d = await scanPhoto('Bookcase #2 Living room, shelf 1');
+ch = await call(`/photos/${p2d.id}/changes`);
+const gone = ch.not_seen.find((n) => n.copy_id === thomasCopy);
+check(gone, 'Thomas not seen in the newest shelf photo');
+await call(`/copies/${thomasCopy}/not-seen`, { method: 'POST', json: { action: 'still_here', placement_id: gone.placement_id } });
+const kept = (await call('/catalog')).books.find((x) => x.copy_id === thomasCopy);
+check(kept.location?.bookcase === 'Bookcase #2' && kept.location.shelf === 1, 'back on Bookcase #2, shelf 1');
+
+console.log('phase 2: book page');
+const det = await call(`/books/${signed.copy_id}`);
+check(det.crop && det.crop.px_w > 0 && det.photo.created_at, 'book page has the full-resolution crop and photo date');
+
 console.log('\nALL CHECKS PASSED');

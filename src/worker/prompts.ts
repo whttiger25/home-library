@@ -131,3 +131,25 @@ Age bands: board (0-3), picture (3-7), early_reader (5-8), chapter (7-10), middl
     text: `Classify each of these books. Return one entry per id.\n${JSON.stringify(books)}`,
   };
 }
+
+// ---------- 6. Ask: find books from a plain-words question ----------
+
+export const AskSchema = z.object({
+  answer: z.string().describe('one or two short sentences answering the question, in the language of the question'),
+  matches: z
+    .array(
+      z.object({
+        copy_id: z.number().int().describe('the #number of a book from the catalog'),
+        why: z.string().describe('a few words on why it fits, in the language of the question'),
+      }),
+    )
+    .describe('best matching books, most likely first, at most 12; empty if nothing fits'),
+});
+
+export function askPrompt(catalogLines: string) {
+  return {
+    system: `You help a family find books in their own home library. ${HOUSEHOLD}
+Answer only from the catalog below; never suggest books that are not in it. Questions may be vague ("the dinosaur book with the red cover"), about reading level ("something for a 5-year-old"), about status ("books we haven't read"), or in Spanish. Use titles, authors, series, themes, age, language, read status, spine colour and location. Spine colours were estimated from photos and are approximate. If nothing fits well, say so and return no matches rather than guessing.`,
+    catalog: `Catalog, one book per line (#id | title | authors | series | language | age | genre | themes | tags | read status | spine colour | location):\n${catalogLines}`,
+  };
+}

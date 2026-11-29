@@ -10,6 +10,7 @@ import { setGoogleBooksKey } from './metadata';
 import { failJob, handleJob, isPermanent } from './pipeline';
 import { books } from './routes/books';
 import { compare } from './routes/compare';
+import { find } from './routes/find';
 import { library } from './routes/library';
 import { review } from './routes/review';
 import { scan } from './routes/scan';
@@ -139,6 +140,7 @@ app.route('/', scan);
 app.route('/', review);
 app.route('/', books);
 app.route('/', compare);
+app.route('/', find);
 
 // ---------- weekly backup (Cron Trigger) ----------
 

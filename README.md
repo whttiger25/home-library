@@ -2,7 +2,7 @@
 
 A phone-first web app that catalogs a home library from photos of the bookshelves. Take a photo, say what it shows ("Entire bookcase #1 in Hannah's room"), and the app reads every spine, looks the books up, and records exactly where each one sits — down to the shelf and position, highlighted on your photo.
 
-This is **Phase 1 (Catalog)** of the plan in the PRD. Phase 2 (search & locate) and Phase 3 (reorganize) come next.
+Phases 1 (Catalog) and 2 (Search & locate) of the PRD are built. Phase 3 (reorganize) comes next.
 
 ## What Phase 1 does
 
@@ -17,6 +17,15 @@ This is **Phase 1 (Catalog)** of the plan in the PRD. Phase 2 (search & locate) 
 - **Model comparison:** on any finished photo (Bookcase › Photos › Compare models), re-read its shelves with Opus, Sonnet and Haiku side by side. Each is scored against your reviewed catalog (correct, confidently wrong, missed, cost, time), with the spines where they disagree. The catalog is not changed; costs show up as "Model comparison" in Settings.
 - **Costs:** every Claude call is logged with its cost and model. Settings shows spend this month, with an alert level and a hard cap ($5 / $10 by default).
 - **Backups:** a weekly scheduled job saves the whole catalog as JSON in R2 (last 8 kept). D1 Time Travel can also restore the database to any point in the last 7 days.
+
+## What Phase 2 adds
+
+- **Find › Search:** instant, typo-tolerant search over title, author, series, tags, notes and themes ("matlida", "thomas tank", "donde esta" all work). It runs on the phone over the whole catalog, so results appear as you type. Filters: room, bookcase, language, age, genre, fiction, read status, owner, and status (on a shelf, loaned, wishlist, not seen in the latest photo, missing 30+ days). Sort by best match, title, author, location or recently seen.
+- **Find › Series:** every series in shelf order, with gaps ("Not in the catalog: #2, #4"). **Find › Authors:** authors by number of books; tap one to filter.
+- **Find › Ask:** plain-words questions in English or Spanish ("the dinosaur book with the red cover", "something light for a 5-year-old we haven't read"). Claude answers from the catalog only. It runs on Haiku by default (about a cent a question), with the catalog prompt-cached. Change the model in Settings › AI models.
+- **Spine colours:** named automatically from your photos in the browser (free, no AI), so Ask can use them.
+- **Locate:** the book page shows where it is, when the photo was taken (with a nudge after two weeks), and **Show me up close** opens the full-resolution, zoomable spine. Loaned books show who has them.
+- **Rescans:** a **Changes** screen (from Scan or the bookcase's photo list) shows added, moved and not-seen books. For each one not seen: *still here*, *loaned* (to whom), *given away* or *missing*. A book that turns up on another bookcase, or comes back from a loan, is matched to the same copy, never duplicated.
 
 ## How it works
 

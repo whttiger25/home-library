@@ -50,7 +50,8 @@ export async function findOrCreateWork(db: D1Database, c: Candidate): Promise<{ 
 
 /**
  * Link a placement to a work. On a rescan, reuse the copy that was previously seen on the same
- * bookcase (so notes, ratings etc. survive) instead of creating a duplicate.
+ * bookcase, or one that has gone missing from elsewhere, so notes and ratings survive and
+ * moved books are not duplicated.
  */
 export async function linkPlacement(db: D1Database, placementId: number, workId: number): Promise<number> {
   const p = await first<{ id: number; shelf_id: number; photo_id: number | null }>(
@@ -82,13 +83,37 @@ export async function linkPlacement(db: D1Database, placementId: number, workId:
     p.shelf_id,
   );
 
+  // Otherwise: a copy of this work that isn't on any shelf right now (moved from another bookcase,
+  // or marked missing / loaned and now back). Most recently seen first.
+  const moved = reuse
+    ? null
+    : await first<{ copy_id: number }>(
+        db,
+        `SELECT c.id AS copy_id FROM copies c
+          WHERE c.work_id = ? AND c.status IN ('on_shelf', 'missing', 'loaned')
+            AND NOT EXISTS (SELECT 1 FROM placements x WHERE x.copy_id = c.id AND x.current = 1)
+            AND NOT EXISTS (SELECT 1 FROM placements mine WHERE mine.photo_id = ? AND mine.copy_id = c.id)
+          ORDER BY (SELECT MAX(seen_at) FROM placements y WHERE y.copy_id = c.id) DESC
+          LIMIT 1`,
+        workId,
+        p.photo_id ?? -1,
+      );
+
   let copyId: number;
   if (reuse) {
     copyId = reuse.copy_id;
     await run(db, 'UPDATE placements SET current = 0, retired_by_photo = COALESCE(retired_by_photo, ?) WHERE id = ?', p.photo_id, reuse.old_id);
+  } else if (moved) {
+    copyId = moved.copy_id;
   } else {
     copyId = await insertId(db, 'INSERT INTO copies (work_id) VALUES (?)', workId);
   }
+  // Seen on a shelf, so it's here (a loaned or missing book has come back).
+  await run(
+    db,
+    "UPDATE copies SET status = 'on_shelf', loaned_to = NULL, loaned_at = NULL, updated_at = datetime('now') WHERE id = ? AND status IN ('missing', 'loaned')",
+    copyId,
+  );
   await run(db, "UPDATE placements SET copy_id = ?, match_state = 'matched' WHERE id = ?", copyId, placementId);
   return copyId;
 }

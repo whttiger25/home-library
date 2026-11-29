@@ -1,0 +1,155 @@
+// What a rescan changed: added, moved, not seen again (with a decision for each), unchanged.
+import { useEffect, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { api } from '../api';
+import { reloadCatalog } from '../catalog';
+
+interface Loc {
+  room: string;
+  bookcase: string;
+  shelf: number;
+  position: number | null;
+}
+interface Data {
+  added: { copy_id: number; title: string; to: Loc }[];
+  moved: { copy_id: number; title: string; from: Loc; to: Loc }[];
+  not_seen: { placement_id: number; copy_id: number; title: string; status: string; was: Loc }[];
+  unchanged: number;
+}
+
+const where = (l: Loc, sameCase = false) => (sameCase ? `shelf ${l.shelf}` : `${l.room} › ${l.bookcase} › shelf ${l.shelf}`);
+
+const DONE_LABEL: Record<string, string> = {
+  given_away: 'Given away',
+  missing: 'Marked missing',
+  loaned: 'Loaned',
+  still_here: 'Back on the shelf',
+};
+
+export function Changes() {
+  const { id } = useParams();
+  const nav = useNavigate();
+  const [d, setD] = useState<Data | null>(null);
+  const [done, setDone] = useState<Record<number, string>>({});
+  const [lending, setLending] = useState<number | null>(null);
+  const [borrower, setBorrower] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api<Data>(`/photos/${id}/changes`).then(setD);
+  }, [id]);
+
+  async function decide(copyId: number, body: Record<string, unknown>, label: string) {
+    setError(null);
+    try {
+      await api(`/copies/${copyId}/not-seen`, { method: 'POST', json: body });
+      setDone((x) => ({ ...x, [copyId]: label }));
+      setLending(null);
+      setBorrower('');
+      reloadCatalog();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  if (!d) return <p className="muted">Loading…</p>;
+  const total = d.added.length + d.moved.length + d.not_seen.length + d.unchanged;
+
+  return (
+    <div className="stack">
+      <button className="link" onClick={() => nav(-1)}>
+        ‹ Back
+      </button>
+      <h1>What changed</h1>
+      <div className="summary-grid">
+        <div className="card">
+          <strong>{d.added.length}</strong>
+          <span className="small muted">added</span>
+        </div>
+        <div className="card">
+          <strong>{d.moved.length}</strong>
+          <span className="small muted">moved</span>
+        </div>
+        <div className="card">
+          <strong>{d.not_seen.length}</strong>
+          <span className="small muted">not seen</span>
+        </div>
+        <div className="card">
+          <strong>{d.unchanged}</strong>
+          <span className="small muted">unchanged</span>
+        </div>
+      </div>
+      {total === 0 && <p className="muted">Nothing to compare yet.</p>}
+
+      {d.not_seen.length > 0 && (
+        <section className="card stack">
+          <h2>Not seen in this photo</h2>
+          <p className="muted small">These were on these shelves before. What happened to each one?</p>
+          {d.not_seen.map((n) => (
+            <div key={n.placement_id} className="stack change-item">
+              <div>
+                <Link to={`/books/${n.copy_id}`}>
+                  <strong>{n.title}</strong>
+                </Link>
+                <div className="small muted">Was on {where(n.was)}</div>
+              </div>
+              {done[n.copy_id] ? (
+                <div className="small">✓ {done[n.copy_id]}</div>
+              ) : lending === n.copy_id ? (
+                <form
+                  className="row"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (borrower.trim()) decide(n.copy_id, { action: 'loaned', loaned_to: borrower.trim() }, `Loaned to ${borrower.trim()}`);
+                  }}
+                >
+                  <input placeholder="Loaned to…" value={borrower} onChange={(e) => setBorrower(e.target.value)} autoFocus />
+                  <button className="primary" disabled={!borrower.trim()}>
+                    Save
+                  </button>
+                  <button type="button" onClick={() => setLending(null)}>
+                    Cancel
+                  </button>
+                </form>
+              ) : (
+                <div className="row wrap">
+                  <button onClick={() => decide(n.copy_id, { action: 'still_here', placement_id: n.placement_id }, DONE_LABEL.still_here)}>Still here</button>
+                  <button onClick={() => setLending(n.copy_id)}>Loaned</button>
+                  <button onClick={() => decide(n.copy_id, { action: 'given_away' }, DONE_LABEL.given_away)}>Given away</button>
+                  <button onClick={() => decide(n.copy_id, { action: 'missing' }, DONE_LABEL.missing)}>Missing</button>
+                </div>
+              )}
+            </div>
+          ))}
+          <p className="muted small">Not sure? Leave it. If it turns up in another scan it’s matched automatically; after 30 days it’s listed under Find › Filters › Missing.</p>
+          {error && <p className="error">{error}</p>}
+        </section>
+      )}
+
+      {d.moved.length > 0 && (
+        <section className="card stack">
+          <h2>Moved</h2>
+          {d.moved.map((m) => {
+            const same = m.from.room === m.to.room && m.from.bookcase === m.to.bookcase;
+            return (
+              <div key={m.copy_id} className="small">
+                <Link to={`/books/${m.copy_id}`}>{m.title}</Link>: {where(m.from, same)} → {where(m.to, same)}
+              </div>
+            );
+          })}
+        </section>
+      )}
+
+      {d.added.length > 0 && (
+        <section className="card stack">
+          <h2>Added</h2>
+          {d.added.map((a) => (
+            <div key={a.copy_id} className="small">
+              <Link to={`/books/${a.copy_id}`}>{a.title}</Link> · shelf {a.to.shelf}
+            </div>
+          ))}
+        </section>
+      )}
+    </div>
+  );
+}

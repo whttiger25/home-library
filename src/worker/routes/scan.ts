@@ -188,7 +188,8 @@ const PROGRESS_SQL = `
     (SELECT COUNT(*) FROM placements WHERE photo_id = p.id AND crop_id IS NOT NULL AND match_state != 'not_book') AS spines,
     (SELECT COUNT(*) FROM placements WHERE photo_id = p.id AND crop_id IS NOT NULL AND match_state = 'matched') AS matched,
     (SELECT COUNT(*) FROM placements WHERE photo_id = p.id AND match_state = 'review') AS review,
-    (SELECT COUNT(*) FROM placements WHERE photo_id = p.id AND match_state = 'pending') AS pending
+    (SELECT COUNT(*) FROM placements WHERE photo_id = p.id AND match_state = 'pending') AS pending,
+    (SELECT COUNT(*) FROM placements WHERE retired_by_photo = p.id) AS replaced
   FROM photos p JOIN bookcases b ON b.id = p.bookcase_id JOIN rooms r ON r.id = b.room_id`;
 
 scan.get('/photos', async (c) => {
@@ -239,8 +240,16 @@ scan.delete('/photos/:id', async (c) => {
     db.prepare('DELETE FROM placements WHERE photo_id = ? AND crop_id IS NOT NULL').bind(id),
     // Hand-added books only borrowed this photo for their highlight; keep them, drop the marker.
     db.prepare('UPDATE placements SET photo_id = NULL, bbox = NULL WHERE photo_id = ?').bind(id),
-    // Undo what this photo replaced: earlier sightings become current again.
-    db.prepare('UPDATE placements SET current = 1, retired_by_photo = NULL WHERE retired_by_photo = ?').bind(id),
+    // Undo what this photo replaced: earlier sightings become current again, unless the book has
+    // since been seen somewhere else (e.g. moved to another bookcase).
+    db
+      .prepare(
+        `UPDATE placements SET current = 1, retired_by_photo = NULL
+          WHERE retired_by_photo = ?
+            AND (copy_id IS NULL OR NOT EXISTS (SELECT 1 FROM placements x WHERE x.copy_id = placements.copy_id AND x.current = 1))`,
+      )
+      .bind(id),
+    db.prepare('UPDATE placements SET retired_by_photo = NULL WHERE retired_by_photo = ?').bind(id),
     db.prepare('DELETE FROM photo_crops WHERE photo_id = ?').bind(id),
     db.prepare('DELETE FROM photos WHERE id = ?').bind(id),
   ]);

@@ -3,14 +3,17 @@ import { useNavigate, useParams } from 'react-router-dom';
 import type { BookSummary } from '../../shared/types';
 import { AGE_BANDS, LANGUAGES, SIZE_CLASSES } from '../../shared/types';
 import { api } from '../api';
-import { PhotoHighlight } from '../components/Photo';
-import { locationText } from './Books';
+import { PhotoHighlight, spineViewerImage, type CropSource } from '../components/Photo';
+import { ZoomViewer } from '../components/ZoomViewer';
+import { reloadCatalog } from '../catalog';
+import { locationText, shortDate } from './Books';
 
 interface Detail {
   summary: BookSummary;
   work: Record<string, unknown> & { authors: string[]; themes: string[]; subjects: string[] };
   copy: Record<string, unknown> & { tags: string[] };
-  photo: { id: number; width: number; height: number } | null;
+  photo: { id: number; width: number; height: number; created_at: string } | null;
+  crop: CropSource | null;
   history: { seen_at: string; current: number; shelf: number; bookcase: string; room: string }[];
 }
 
@@ -48,6 +51,7 @@ export function BookDetail() {
   const [d, setD] = useState<Detail | null>(null);
   const [form, setForm] = useState<Form | null>(null);
   const [editing, setEditing] = useState(false);
+  const [zoom, setZoom] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = () =>
@@ -101,10 +105,23 @@ export function BookDetail() {
       <section className="card stack">
         <h2>Where it is</h2>
         <p>
-          <strong>{locationText(s)}</strong>
+          <strong>
+            {locationText({ ...s, loaned_to: str(d.copy.loaned_to) || null, loaned_at: str(d.copy.loaned_at) || null, last_seen: d.history[0]?.seen_at ?? null })}
+          </strong>
         </p>
-        {d.photo && s.location?.bbox && <PhotoHighlight photoId={d.photo.id} width={d.photo.width} height={d.photo.height} box={s.location.bbox} />}
-        {s.location && <p className="muted small">Last seen {new Date(s.location.seen_at.replace(' ', 'T') + 'Z').toLocaleDateString()}</p>}
+        {d.photo && s.location?.bbox && (
+          <>
+            <PhotoHighlight photoId={d.photo.id} width={d.photo.width} height={d.photo.height} box={s.location.bbox} />
+            <button onClick={() => setZoom(true)}>Show me up close</button>
+            {zoom && (
+              <ZoomViewer
+                image={spineViewerImage(d.photo.id, d.photo.width, d.photo.height, s.location.bbox, d.crop, s.title)}
+                onClose={() => setZoom(false)}
+              />
+            )}
+          </>
+        )}
+        {s.location && <PhotoAge seenAt={s.location.seen_at} />}
       </section>
 
       <section className="card stack">
@@ -138,6 +155,7 @@ export function BookDetail() {
                 await api(`/books/${id}`, { method: 'PATCH', json: fromForm(form) });
                 setEditing(false);
                 load();
+                reloadCatalog();
               } catch (err) {
                 setError(err instanceof Error ? err.message : String(err));
               }
@@ -247,11 +265,23 @@ export function BookDetail() {
         onClick={async () => {
           if (!confirm(`Remove “${s.title}” from the catalog?`)) return;
           await api(`/books/${id}`, { method: 'DELETE' });
+          await reloadCatalog();
           nav('/books');
         }}
       >
         Remove from catalog
       </button>
     </div>
+  );
+}
+
+/** "Seen 3 weeks ago" — with a nudge when the photo is old enough that the book may have moved. */
+function PhotoAge({ seenAt }: { seenAt: string }) {
+  const days = Math.floor((Date.now() - new Date(seenAt.replace(' ', 'T') + 'Z').getTime()) / 86_400_000);
+  const ago = days < 1 ? 'today' : days === 1 ? 'yesterday' : days < 14 ? `${days} days ago` : days < 60 ? `${Math.round(days / 7)} weeks ago` : `${Math.round(days / 30)} months ago`;
+  return (
+    <p className={`small ${days >= 14 ? 'warn-text' : 'muted'}`}>
+      Photo from {ago} ({shortDate(seenAt)}){days >= 14 ? ' — it may have moved since. Rescan the shelf to update.' : ''}
+    </p>
   );
 }

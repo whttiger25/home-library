@@ -4,6 +4,7 @@ import type { Rect } from '../../shared/geometry';
 import type { Candidate } from '../../shared/types';
 import { LANGUAGES } from '../../shared/types';
 import { api } from '../api';
+import { reloadCatalog } from '../catalog';
 import { CandidateList, FallbackPanel } from '../components/Lookup';
 import { SpineCrop, type CropSource } from '../components/Photo';
 
@@ -66,6 +67,7 @@ export function Review({ onChange }: { onChange: () => void }) {
       await api(`/review/${item.id}/resolve`, { method: 'POST', json: body });
       await load();
       onChange();
+      reloadCatalog();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

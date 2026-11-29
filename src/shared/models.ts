@@ -15,6 +15,7 @@ export const TASKS = [
   { id: 'identify_cover', label: 'Cover photos', default: 'claude-opus-5-5' },
   { id: 'classify', label: 'Classifying books', default: 'claude-haiku-5-5' },
   { id: 'parse_description', label: 'Understanding descriptions', default: 'claude-haiku-5-5' },
+  { id: 'ask', label: 'Ask (plain-words search)', default: 'claude-haiku-5-5' },
 ] as const satisfies readonly { id: string; label: string; default: ModelId }[];
 export type TaskId = (typeof TASKS)[number]['id'];
 export const TASK_IDS = TASKS.map((t) => t.id) as [TaskId, ...TaskId[]];

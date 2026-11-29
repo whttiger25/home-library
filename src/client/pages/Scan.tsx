@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import type { PhotoProgress } from '../../shared/types';
 import { ApiError, api } from '../api';
 import { dismissJob, resumeScan, startScan, useLocalJobs, type ScanTarget } from '../scanQueue';
+import { reloadCatalog } from '../catalog';
 import { useLibrary } from './Library';
 
 type Parsed = ScanTarget & { understood: boolean; question: string };
@@ -231,7 +232,15 @@ function Progress() {
 
   useEffect(() => {
     let alive = true;
-    const load = () => api<{ photos: PhotoProgress[] }>('/photos?limit=15').then((r) => alive && setPhotos(r.photos));
+    let lastReady = -1;
+    const load = () =>
+      api<{ photos: PhotoProgress[] }>('/photos?limit=15').then((r) => {
+        if (!alive) return;
+        setPhotos(r.photos);
+        const ready = r.photos.filter((x) => x.status === 'ready').length;
+        if (lastReady >= 0 && ready !== lastReady) reloadCatalog();
+        lastReady = ready;
+      });
     load();
     const t = setInterval(load, 4000);
     return () => {
@@ -281,12 +290,17 @@ function Progress() {
                 Retry
               </button>
             )}
+            {p.status === 'ready' && p.replaced > 0 && (
+              <Link className="button" to={`/photos/${p.id}/changes`}>
+                Changes
+              </Link>
+            )}
             {p.status === 'ready' && p.review > 0 && (
               <Link className="button" to="/review">
                 Review
               </Link>
             )}
-            {p.status === 'ready' && p.review === 0 && (
+            {p.status === 'ready' && p.review === 0 && p.replaced === 0 && (
               <Link className="button" to={`/bookcases/${p.bookcase_id}`}>
                 View
               </Link>

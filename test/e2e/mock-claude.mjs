@@ -15,8 +15,15 @@ function reply(body) {
 
   if (system.includes('turn a short description')) {
     const shelf = /shelf (\d+)/i.exec(text);
+    const desc = /Description: (.*)$/m.exec(text)?.[1] ?? '';
+    const caseNo = /bookcase #?(\d+)/i.exec(desc)?.[1] ?? '1';
+    const room = /living room/i.test(desc) ? 'Living room' : "Hannah's room";
+    // Reuse existing ids, as the real model is asked to.
+    const lib = JSON.parse(/\n(\[.*\])\n/s.exec(text)?.[1] ?? '[]');
+    const r = lib.find((x) => x.name === room);
+    const b = r?.bookcases.find((x) => x.name === `Bookcase #${caseNo}`);
     return {
-      room_id: null, room_name: "Hannah's room", bookcase_id: null, bookcase_name: 'Bookcase #1',
+      room_id: r?.id ?? null, room_name: room, bookcase_id: b?.id ?? null, bookcase_name: `Bookcase #${caseNo}`,
       whole_bookcase: !shelf, shelves: shelf ? [Number(shelf[1])] : [], understood: true, question: '',
     };
   }
@@ -48,6 +55,17 @@ function reply(body) {
   }
   if (system.includes('identify a book from a photo')) {
     return { title: 'The Gruffalo', subtitle: '', authors: ['Julia Donaldson'], series: '', isbn: '', language: 'en', age_label: '', confidence: 'high' };
+  }
+  if (system.includes('find books in their own home library')) {
+    // Return every catalog line that mentions a word from the question.
+    const q = /Question: (.*)$/m.exec(text)?.[1] ?? '';
+    const words = q.toLowerCase().split(/\W+/).filter((w) => w.length > 3);
+    const lines = text.split('\n').filter((l) => l.startsWith('#'));
+    const hits = lines.filter((l) => words.some((w) => l.toLowerCase().includes(w)));
+    return {
+      answer: hits.length ? `I found ${hits.length} matching book(s).` : 'Nothing in the catalog fits that.',
+      matches: hits.slice(0, 12).map((l) => ({ copy_id: Number(/^#(\d+)/.exec(l)[1]), why: 'mentions ' + words.join(', ') })),
+    };
   }
   if (system.includes('classify books')) {
     const ids = [...text.matchAll(/"id":(\d+)/g)].map((m) => Number(m[1]));

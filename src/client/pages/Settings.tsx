@@ -17,6 +17,7 @@ const PURPOSE: Record<string, string> = {
   parse_description: 'Understanding descriptions',
   identify_cover: 'Cover photos',
   compare: 'Model comparison',
+  ask: 'Ask',
 };
 
 export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {

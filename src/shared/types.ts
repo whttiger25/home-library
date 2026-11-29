@@ -92,4 +92,34 @@ export interface PhotoProgress {
   matched: number;
   review: number;
   pending: number;
+  replaced: number; // > 0 when this photo was a rescan
+}
+
+/** One copy as the Phase 2 catalog endpoint returns it (searched and filtered on the phone). */
+export interface CatalogBook {
+  copy_id: number;
+  work_id: number;
+  title: string;
+  subtitle: string | null;
+  authors: string[];
+  series: string | null;
+  series_index: number | null;
+  language: string | null;
+  age_band: AgeBand | null;
+  genre: string | null;
+  fiction: boolean | null;
+  themes: string[];
+  cover_url: string | null;
+  read_status: string | null;
+  rating: number | null;
+  notes: string | null;
+  tags: string[];
+  owner: string | null;
+  loaned_to: string | null;
+  loaned_at: string | null;
+  wishlist: boolean;
+  status: string;
+  spine_color: string | null;
+  last_seen: string | null;
+  location: Location | null;
 }

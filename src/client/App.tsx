@@ -6,6 +6,7 @@ import { AddBook } from './pages/AddBook';
 import { BookDetail } from './pages/BookDetail';
 import { Bookcase } from './pages/Bookcase';
 import { Books } from './pages/Books';
+import { Changes } from './pages/Changes';
 import { Compare } from './pages/Compare';
 import { Library } from './pages/Library';
 import { Login } from './pages/Login';
@@ -65,6 +66,7 @@ export function App() {
             <Route path="/books/:id" element={<BookDetail />} />
             <Route path="/bookcases/:id" element={<Bookcase />} />
             <Route path="/photos/:id/compare" element={<Compare />} />
+            <Route path="/photos/:id/changes" element={<Changes />} />
             <Route path="/settings" element={<Settings me={me} onChange={refresh} />} />
           </Routes>
         </main>
@@ -79,7 +81,7 @@ export function App() {
             <span aria-hidden>✔️</span>Review{reviewCount > 0 && <b className="badge">{reviewCount}</b>}
           </NavLink>
           <NavLink to="/books">
-            <span aria-hidden>📚</span>Books
+            <span aria-hidden>🔎</span>Find
           </NavLink>
           <NavLink to="/settings">
             <span aria-hidden>⚙️</span>Settings
