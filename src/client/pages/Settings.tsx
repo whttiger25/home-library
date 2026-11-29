@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
+import { MODELS, TASKS, type ModelId, type TaskId } from '../../shared/models';
 import type { Me } from '../App';
 import { api } from '../api';
 
 interface Usage {
   budget: { spent: number; alert: number; cap: number; calls: number };
-  byPurpose: { purpose: string; calls: number; input_tokens: number; output_tokens: number; cost_usd: number }[];
+  byPurpose: { purpose: string; model: string; calls: number; input_tokens: number; output_tokens: number; cost_usd: number }[];
   allTimeUsd: number;
   counts: { books: number; photos: number; review: number };
 }
@@ -52,8 +53,10 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
             <table>
               <tbody>
                 {u.byPurpose.map((p) => (
-                  <tr key={p.purpose}>
-                    <td>{PURPOSE[p.purpose] ?? p.purpose}</td>
+                  <tr key={`${p.purpose}-${p.model}`}>
+                    <td>
+                      {PURPOSE[p.purpose] ?? p.purpose} <span className="muted small">· {MODELS.find((m) => m.id === p.model)?.label ?? p.model}</span>
+                    </td>
                     <td className="num">{p.calls}</td>
                     <td className="num">${p.cost_usd.toFixed(2)}</td>
                   </tr>
@@ -86,11 +89,11 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
         <p className="muted small">At the cap, new scans stop until next month or until you raise it. Browsing and search keep working.</p>
       </section>
 
+      <ModelSettings me={me} onChange={onChange} />
+
       <section className="card stack">
         <h2>About</h2>
-        <p className="small">
-          Model: {me.model} · Claude API key: {me.ai_configured ? 'set' : 'not set'}
-        </p>
+        <p className="small">Claude API key: {me.ai_configured ? 'set' : 'not set'}</p>
         {u && (
           <p className="small">
             {u.counts.books} books · {u.counts.photos} photos · {u.counts.review} waiting for review
@@ -107,5 +110,65 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
         </button>
       </section>
     </div>
+  );
+}
+
+function ModelSettings({ me, onChange }: { me: Me; onChange: () => void }) {
+  const [models, setModels] = useState<Record<TaskId, ModelId>>(me.models);
+  const [state, setState] = useState<'idle' | 'saving' | 'saved' | string>('idle');
+  const changed = TASKS.some((t) => models[t.id] !== me.models[t.id]);
+
+  return (
+    <section className="card stack">
+      <h2>AI models</h2>
+      <p className="muted small">Which Claude model does each job. Changes apply to the next scan; no redeploy needed.</p>
+      <table>
+        <tbody>
+          {TASKS.map((t) => (
+            <tr key={t.id}>
+              <td>{t.label}</td>
+              <td className="num">
+                <select
+                  aria-label={`Model for ${t.label}`}
+                  value={models[t.id]}
+                  onChange={(e) => setModels({ ...models, [t.id]: e.target.value as ModelId })}
+                >
+                  {MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                      {m.id === t.default ? ' (default)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="muted small">{MODELS.map((m) => `${m.label}: ${m.note}`).join(' · ')}</p>
+      <div className="row">
+        <button
+          className="primary"
+          disabled={!changed || state === 'saving'}
+          onClick={async () => {
+            setState('saving');
+            try {
+              await api('/settings', { method: 'PUT', json: { models } });
+              setState('saved');
+              onChange();
+            } catch (e) {
+              setState(e instanceof Error ? e.message : String(e));
+            }
+          }}
+        >
+          {state === 'saving' ? 'Saving…' : 'Save models'}
+        </button>
+        <button disabled={TASKS.every((t) => models[t.id] === t.default)} onClick={() => setModels(Object.fromEntries(TASKS.map((t) => [t.id, t.default])) as Record<TaskId, ModelId>)}>
+          Reset to defaults
+        </button>
+        {state === 'saved' && !changed && <span className="muted small">Saved</span>}
+      </div>
+      {state !== 'idle' && state !== 'saving' && state !== 'saved' && <p className="error">{state}</p>}
+    </section>
   );
 }

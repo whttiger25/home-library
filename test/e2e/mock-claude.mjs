@@ -64,7 +64,10 @@ http
     req.on('end', () => {
       try {
         const body = JSON.parse(raw);
+        // Like the real API: Haiku 5.5 has no server-side refusal fallback.
+        if (body.model === 'claude-haiku-5-5' && body.fallbacks !== undefined) throw new Error('fallbacks not supported on claude-haiku-5-5');
         const out = reply(body);
+        console.log(`[mock-claude] model=${body.model} fallbacks=${JSON.stringify(body.fallbacks ?? null)}`);
         calls++;
         const msg = {
           id: `msg_mock_${calls}`,

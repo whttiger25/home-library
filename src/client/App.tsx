@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
+import type { ModelId, TaskId } from '../shared/models';
 import { api, setUnauthorizedHandler } from './api';
 import { AddBook } from './pages/AddBook';
 import { BookDetail } from './pages/BookDetail';
@@ -13,7 +14,7 @@ import { Settings } from './pages/Settings';
 
 export interface Me {
   ai_configured: boolean;
-  model: string;
+  models: Record<TaskId, ModelId>;
   budget: { spent: number; alert: number; cap: number };
 }
 

@@ -33,7 +33,6 @@
   "triggers": { "crons": ["17 9 * * 0"] },
 
   "vars": {
-    "CLAUDE_MODEL": "claude-opus-5-5",
     "MONTHLY_ALERT_USD": "5",
     "MONTHLY_CAP_USD": "10"
   }

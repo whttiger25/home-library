@@ -420,6 +420,8 @@ td {
 }
 td.num {
   text-align: right;
+  padding-left: 12px;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
@@ -541,4 +543,9 @@ td.num {
   to {
     transform: rotate(360deg);
   }
+}
+
+td select {
+  width: auto;
+  padding-right: 28px;
 }

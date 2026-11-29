@@ -3,6 +3,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import type { z } from 'zod';
 import { costUsd } from '../shared/cost';
+import { TASKS, isModelId, settingKeyForTask, supportsServerFallback, type ModelId, type TaskId } from '../shared/models';
 import { signedImageUrl } from './auth';
 import { all, getSetting, run } from './db';
 import type { Env } from './env';
@@ -40,6 +41,18 @@ export async function getBudget(env: Env): Promise<Budget> {
   return { spent: row?.spent ?? 0, calls: row?.calls ?? 0, alert, cap };
 }
 
+/** The model configured for each task: Settings overrides, else the defaults in shared/models.ts. */
+export async function getTaskModels(env: Env): Promise<Record<TaskId, ModelId>> {
+  const rows = await all<{ key: string; value: string }>(env.DB, "SELECT key, value FROM settings WHERE key LIKE 'model.%'");
+  const saved = new Map(rows.map((r) => [r.key, r.value]));
+  return Object.fromEntries(
+    TASKS.map((t) => {
+      const v = saved.get(settingKeyForTask(t.id));
+      return [t.id, isModelId(v) ? v : t.default];
+    }),
+  ) as Record<TaskId, ModelId>;
+}
+
 export type ContentBlock = Anthropic.Beta.Messages.BetaContentBlockParam;
 
 /**
@@ -62,7 +75,9 @@ export async function imageBlock(env: Env, baseUrl: string, key: string): Promis
 export async function callClaude<S extends z.ZodType>(
   env: Env,
   opts: {
-    purpose: string;
+    purpose: TaskId;
+    /** Force a specific model (e.g. for model comparisons); otherwise the task's configured model. */
+    model?: ModelId;
     schema: S;
     system: string;
     content: ContentBlock[];
@@ -75,15 +90,14 @@ export async function callClaude<S extends z.ZodType>(
   if (budget.spent >= budget.cap) throw new BudgetExceededError(budget.spent, budget.cap);
 
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 2, ...(env.ANTHROPIC_BASE_URL ? { baseURL: env.ANTHROPIC_BASE_URL } : {}) });
-  const model = env.CLAUDE_MODEL || 'claude-opus-5-5';
+  const model = opts.model ?? (await getTaskModels(env))[opts.purpose];
   // Streaming keeps long requests (large max_tokens) within the SDK's HTTP timeout rules.
   const stream = client.beta.messages.stream({
     model,
     max_tokens: opts.maxTokens ?? 16000,
-    // Server-side fallback: if a request is declined by a safety classifier, the API
-    // retries it on a suitable fallback model inside the same call.
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
+    // Server-side fallback (Opus/Sonnet only): if a safety classifier declines a request,
+    // the API retries it on a suitable fallback model inside the same call.
+    ...(supportsServerFallback(model) ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
     system: opts.system,
     messages: [{ role: 'user', content: opts.content }],
     output_config: { effort: opts.effort ?? 'medium', format: betaZodOutputFormat(opts.schema) },

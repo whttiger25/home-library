@@ -2,7 +2,8 @@ import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { ZodError } from 'zod';
 import { SESSION_COOKIE, SESSION_DAYS, checkImageSignature, checkSessionToken, makeSessionToken, passwordMatches } from './auth';
-import { AiNotConfiguredError, BudgetExceededError, ClaudeOutputError, getBudget } from './claude';
+import { TASKS, isModelId, settingKeyForTask } from '../shared/models';
+import { AiNotConfiguredError, BudgetExceededError, ClaudeOutputError, getBudget, getTaskModels } from './claude';
 import { all, run, setSetting } from './db';
 import type { Env, Job } from './env';
 import { setGoogleBooksKey } from './metadata';
@@ -79,7 +80,12 @@ app.use('*', async (c, next) => {
 
 app.get('/me', async (c) => {
   const budget = await getBudget(c.env);
-  return c.json({ ok: true, ai_configured: Boolean(c.env.ANTHROPIC_API_KEY), model: c.env.CLAUDE_MODEL, budget });
+  return c.json({
+    ok: true,
+    ai_configured: Boolean(c.env.ANTHROPIC_API_KEY),
+    budget,
+    models: await getTaskModels(c.env),
+  });
 });
 
 /** Photos and crops for the app (session-protected). */
@@ -98,7 +104,7 @@ app.get('/usage', async (c) => {
   const monthStart = new Date().toISOString().slice(0, 7) + '-01 00:00:00';
   const byPurpose = await all(
     c.env.DB,
-    'SELECT purpose, COUNT(*) AS calls, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, SUM(cost_usd) AS cost_usd FROM ai_usage WHERE at >= ? GROUP BY purpose ORDER BY cost_usd DESC',
+    'SELECT purpose, model, COUNT(*) AS calls, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, SUM(cost_usd) AS cost_usd FROM ai_usage WHERE at >= ? GROUP BY purpose, model ORDER BY cost_usd DESC',
     monthStart,
   );
   const allTime = await all<{ cost: number | null }>(c.env.DB, 'SELECT SUM(cost_usd) AS cost FROM ai_usage');
@@ -111,7 +117,12 @@ app.get('/usage', async (c) => {
 });
 
 app.put('/settings', async (c) => {
-  const body = (await c.req.json()) as { monthly_alert_usd?: number; monthly_cap_usd?: number };
+  const body = (await c.req.json()) as { monthly_alert_usd?: number; monthly_cap_usd?: number; models?: Record<string, string> };
+  for (const [task, model] of Object.entries(body.models ?? {})) {
+    const t = TASKS.find((x) => x.id === task);
+    if (!t || !isModelId(model)) return c.json({ error: `Unknown task or model: ${task} = ${model}` }, 400);
+    await setSetting(c.env.DB, settingKeyForTask(t.id), model);
+  }
   for (const k of ['monthly_alert_usd', 'monthly_cap_usd'] as const) {
     const v = body[k];
     if (v !== undefined) {

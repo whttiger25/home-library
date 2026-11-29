@@ -5,7 +5,6 @@ export interface Env {
   ASSETS: Fetcher;
 
   // vars (wrangler.jsonc)
-  CLAUDE_MODEL: string;
   MONTHLY_ALERT_USD: string;
   MONTHLY_CAP_USD: string;
 

@@ -13,7 +13,8 @@ This is **Phase 1 (Catalog)** of the plan in the PRD. Phase 2 (search & locate) 
 - **Classify:** language, genre, themes, age band (board, picture, early reader, chapter, middle grade, YA, adult) and size.
 - **Catalog:** browse and filter by room, bookcase or language; book pages show the location with the spine highlighted on the photo (tap to zoom), plus optional fields (read status, rating, notes, tags, owner, loaned to, condition, value, wishlist). Export everything to CSV.
 - **Rescans:** photographing a bookcase again updates it. Books seen again keep their notes and ratings; books no longer seen drop off the shelf. Deleting a photo undoes what it changed.
-- **Costs:** every Claude call is logged with its cost. Settings shows spend this month, with an alert level and a hard cap ($5 / $10 by default).
+- **Models per task:** Settings › AI models picks Opus 5.5, Sonnet 5.5 or Haiku 5.5 for each job (reading spines, finding shelves, cover photos, classifying, understanding descriptions). Changes apply immediately, no redeploy.
+- **Costs:** every Claude call is logged with its cost and model. Settings shows spend this month, with an alert level and a hard cap ($5 / $10 by default).
 - **Backups:** a weekly scheduled job saves the whole catalog as JSON in R2 (last 8 kept). D1 Time Travel can also restore the database to any point in the last 7 days.
 
 ## How it works
@@ -40,7 +41,7 @@ Code map:
 | `src/worker/routes/` | scan, library, review/lookup, books |
 | `src/worker/pipeline.ts` | background jobs: read spines, match, classify, finish photo |
 | `src/worker/prompts.ts` | every Claude prompt and its output schema |
-| `src/worker/claude.ts` | the one Claude client: budget check, streaming, structured output, usage logging |
+| `src/worker/claude.ts` | the one Claude client: per-task model, budget check, streaming, structured output, usage logging |
 | `src/shared/` | geometry (crop planning, coordinate mapping), text matching, prices, types |
 | `migrations/` | D1 schema |
 
@@ -120,7 +121,7 @@ BASE=http://localhost:5173 PASSWORD=<your local password> node test/e2e/api-flow
 
 | Setting | Where | Default |
 | --- | --- | --- |
-| Claude model | `CLAUDE_MODEL` in `wrangler.jsonc` | `claude-opus-5-5` |
+| Claude model per task | Settings screen › AI models (defaults in `src/shared/models.ts`) | Opus 5.5 for spines, shelves and covers; Haiku 5.5 for classifying and descriptions |
 | Monthly alert / hard cap | Settings screen (or `MONTHLY_ALERT_USD` / `MONTHLY_CAP_USD`) | $5 / $10 |
 | Backup schedule | `triggers.crons` in `wrangler.jsonc` | Sundays 09:17 UTC |
 | Prices used for cost tracking | `src/shared/cost.ts` | Anthropic list prices |

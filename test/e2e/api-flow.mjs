@@ -63,6 +63,7 @@ await call('/login', { method: 'POST', json: { password: 'wrong' } }).then(
 await call('/login', { method: 'POST', json: { password: PASSWORD } });
 const me = await call('/me');
 check(me.ai_configured, 'signed in, AI configured');
+check(me.models.read_shelf === 'claude-opus-5-5' && me.models.classify === 'claude-haiku-5-5', 'default models: Opus reads spines, Haiku classifies');
 
 console.log('scan whole bookcase');
 const a = await scanPhoto("Entire bookcase #1 in Hannah's room");
@@ -130,8 +131,21 @@ const w = await call(`/books/${added.copy_id}`);
 check(w.summary.location.position === 2 && w.summary.location.bbox, 'manually added book placed at position 2 with an approximate marker');
 const csv = await call('/export.csv');
 check(csv.split('\n').length >= 8 && csv.includes('Wonder'), 'CSV export');
-const usage = await call('/usage');
+let usage = await call('/usage');
 check(usage.budget.spent > 0 && usage.byPurpose.length >= 4, `usage logged: $${usage.budget.spent.toFixed(3)}`);
+check(usage.byPurpose.some((r) => r.purpose === 'classify' && r.model === 'claude-haiku-5-5'), 'classification ran on Haiku');
+check(usage.byPurpose.some((r) => r.purpose === 'read_shelf' && r.model === 'claude-opus-5-5'), 'spine reading ran on Opus');
+
+console.log('switch models at runtime');
+await call('/settings', { method: 'PUT', json: { models: { parse_description: 'claude-sonnet-5-5' } } });
+check((await call('/me')).models.parse_description === 'claude-sonnet-5-5', 'model setting saved');
+await call('/scan/parse', { method: 'POST', json: { description: "Bookcase #1 Hannah's room" } });
+usage = await call('/usage');
+check(usage.byPurpose.some((r) => r.purpose === 'parse_description' && r.model === 'claude-sonnet-5-5'), 'next call used the new model, no redeploy');
+await call('/settings', { method: 'PUT', json: { models: { parse_description: 'gpt-4' } } }).then(
+  () => check(false, 'unknown model rejected'),
+  () => check(true, 'unknown model rejected'),
+);
 await call('/settings', { method: 'PUT', json: { monthly_cap_usd: 0.0001 } });
 await call('/scan/parse', { method: 'POST', json: { description: 'x' } }).then(
   () => check(false, 'cap blocks new AI calls'),
