@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import type { BookSummary } from '../../shared/types';
 import { AGE_BANDS, LANGUAGES, SIZE_CLASSES } from '../../shared/types';
+import { useReadOnly } from '../access';
 import { api } from '../api';
 import { PhotoHighlight, spineViewerImage, type CropSource } from '../components/Photo';
 import { ZoomViewer } from '../components/ZoomViewer';
@@ -46,6 +47,7 @@ function fromForm(f: Form) {
 }
 
 export function BookDetail() {
+  const readOnly = useReadOnly();
   const { id } = useParams();
   const nav = useNavigate();
   const [d, setD] = useState<Detail | null>(null);
@@ -127,7 +129,7 @@ export function BookDetail() {
       <section className="card stack">
         <div className="row between">
           <h2>Details</h2>
-          {!editing && <button onClick={() => setEditing(true)}>Edit</button>}
+          {!editing && !readOnly && <button onClick={() => setEditing(true)}>Edit</button>}
         </div>
         {!editing ? (
           <dl className="details">
@@ -260,6 +262,7 @@ export function BookDetail() {
         )}
       </section>
 
+      {!readOnly && (
       <button
         className="danger"
         onClick={async () => {
@@ -271,6 +274,7 @@ export function BookDetail() {
       >
         Remove from catalog
       </button>
+      )}
     </div>
   );
 }

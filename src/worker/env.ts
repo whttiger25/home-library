@@ -12,6 +12,7 @@ export interface Env {
   ANTHROPIC_API_KEY?: string;
   GOOGLE_BOOKS_API_KEY?: string; // optional: avoids Google Books' anonymous rate limits
   HOUSEHOLD_PASSWORD?: string;
+  GUEST_PASSWORD?: string; // optional: view-only access
   SESSION_SECRET?: string;
 
   // local testing only: point the Claude client at a stand-in server

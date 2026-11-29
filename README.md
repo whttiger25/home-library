@@ -102,6 +102,7 @@ npx wrangler secret put ANTHROPIC_API_KEY
 - `SESSION_SECRET`: any long random string (e.g. the output of `openssl rand -base64 32`). It signs login cookies and image links.
 - `ANTHROPIC_API_KEY`: a new key just for this project, from the Anthropic Console. The app runs without it, but scanning stays off.
 - Optional: `GOOGLE_BOOKS_API_KEY`, a free key that avoids Google Books' anonymous rate limits.
+- Optional: `GUEST_PASSWORD`, a second, **view-only** password (see below).
 
 Then build, apply the database schema, and deploy:
 
@@ -112,6 +113,12 @@ npm run deploy
 The app will be at `https://home-library.<your-subdomain>.workers.dev`. On the iPhone, open it in Safari → Share → **Add to Home Screen**.
 
 Later updates are just `npm run deploy`. (The live app deploys automatically from `main` through Cloudflare Workers Builds. A change that adds a migration needs `npm run db:migrate:remote` first.)
+
+## View-only password
+
+Set the `GUEST_PASSWORD` secret to give someone a read-only login. With it they can browse the library and bookcases, search (Find: search, series, authors), open book pages and "Show me", and export CSV. They can't scan or upload, review, edit/add/delete anything, change settings, or trigger anything that calls Claude or the book databases (Ask, lookups, comparisons, plans).
+
+This is enforced by the server: a view-only session is a signed "viewer" session, and every change (any non-GET request) and every outside lookup is refused with a 403, whatever the app shows. The app also hides those screens and buttons. Leave `GUEST_PASSWORD` unset to turn view-only logins off; delete it to revoke access for everyone using it (they'll be signed out on their next request once `SESSION_SECRET` changes, or after 90 days).
 
 ## Using it
 

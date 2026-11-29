@@ -3,6 +3,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { colorName, averageColor } from '../shared/color';
 import type { Rect } from '../shared/geometry';
 import type { CatalogBook } from '../shared/types';
+import { isReadOnly } from './access';
 import { api, photoUrl } from './api';
 
 interface State {
@@ -87,7 +88,7 @@ function loadImage(src: string): Promise<HTMLImageElement> {
  * phone's screen. Free (no AI), runs quietly in the background, a few photos at a time.
  */
 export async function backfillSpineColors(): Promise<void> {
-  if (coloring) return;
+  if (coloring || isReadOnly()) return;
   coloring = true;
   try {
     const { items } = await api<{ items: { id: number; photo_id: number; bbox: Rect }[] }>('/placements/needing-color');

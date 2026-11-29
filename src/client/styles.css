@@ -835,3 +835,8 @@ details summary {
 .tabs a {
   font-size: 0.66rem;
 }
+
+.banner.info {
+  background: var(--accent-soft);
+  color: var(--text);
+}

@@ -1,4 +1,6 @@
 # Copy to .dev.vars for local development (never commit .dev.vars).
 HOUSEHOLD_PASSWORD=change-me
 SESSION_SECRET=any-long-random-string
+# Optional: a second, view-only password
+GUEST_PASSWORD=change-me-too
 # ANTHROPIC_API_KEY=  (leave unset locally unless you want to test with real Claude calls)

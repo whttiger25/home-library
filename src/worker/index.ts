@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { ZodError } from 'zod';
-import { SESSION_COOKIE, SESSION_DAYS, checkImageSignature, checkSessionToken, makeSessionToken, passwordMatches } from './auth';
+import { SESSION_COOKIE, SESSION_DAYS, checkImageSignature, checkSessionToken, makeSessionToken, passwordMatches, viewerMayRequest, type Role } from './auth';
 import { TASKS, isModelId, settingKeyForTask } from '../shared/models';
 import { AiNotConfiguredError, BudgetExceededError, ClaudeOutputError, getBudget, getTaskModels } from './claude';
 import { all, run, setSetting } from './db';
@@ -16,7 +16,7 @@ import { library } from './routes/library';
 import { review } from './routes/review';
 import { scan } from './routes/scan';
 
-const app = new Hono<{ Bindings: Env }>().basePath('/api');
+const app = new Hono<{ Bindings: Env; Variables: { role: Role } }>().basePath('/api');
 
 app.onError((err, c) => {
   if (err instanceof ZodError) return c.json({ error: 'Invalid request', details: err.issues }, 400);
@@ -44,12 +44,16 @@ app.post('/login', async (c) => {
   if ((fails?.n ?? 0) >= LOGIN_MAX_FAILS) return c.json({ error: 'Too many attempts. Try again in 15 minutes.' }, 429);
 
   const body = (await c.req.json().catch(() => ({}))) as { password?: string };
-  if (!body.password || !(await passwordMatches(secret, body.password, password))) {
+  // The household password gives full access; the optional view-only password, read-only access.
+  let role: Role | null = null;
+  if (body.password && (await passwordMatches(secret, body.password, password))) role = 'full';
+  else if (body.password && c.env.GUEST_PASSWORD && (await passwordMatches(secret, body.password, c.env.GUEST_PASSWORD))) role = 'viewer';
+  if (!role) {
     await run(c.env.DB, 'INSERT INTO login_attempts (ip, at) VALUES (?, ?)', ip, Date.now());
     return c.json({ error: 'Wrong password' }, 401);
   }
   await run(c.env.DB, 'DELETE FROM login_attempts WHERE ip = ? OR at < ?', ip, since);
-  setCookie(c, SESSION_COOKIE, await makeSessionToken(secret), {
+  setCookie(c, SESSION_COOKIE, await makeSessionToken(secret, Date.now(), role), {
     httpOnly: true,
     secure: new URL(c.req.url).protocol === 'https:',
     sameSite: 'Lax',
@@ -77,7 +81,12 @@ app.get('/public-img/:key{.+}', async (c) => {
 // Everything below requires a session.
 app.use('*', async (c, next) => {
   const secret = c.env.SESSION_SECRET;
-  if (!secret || !(await checkSessionToken(secret, getCookie(c, SESSION_COOKIE)))) return c.json({ error: 'Not signed in' }, 401);
+  const role = secret ? await checkSessionToken(secret, getCookie(c, SESSION_COOKIE)) : null;
+  if (!role) return c.json({ error: 'Not signed in' }, 401);
+  if (role === 'viewer' && !viewerMayRequest(c.req.method, c.req.path)) {
+    return c.json({ error: 'View-only access: sign in with the household password to make changes.', code: 'read_only' }, 403);
+  }
+  c.set('role', role);
   await next();
 });
 
@@ -85,6 +94,7 @@ app.get('/me', async (c) => {
   const budget = await getBudget(c.env);
   return c.json({
     ok: true,
+    role: c.get('role'),
     ai_configured: Boolean(c.env.ANTHROPIC_API_KEY),
     budget,
     models: await getTaskModels(c.env),

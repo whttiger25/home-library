@@ -5,6 +5,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { buildIndex, groupSeries, search } from '../../shared/search';
 import type { BookSummary, CatalogBook } from '../../shared/types';
 import { AGE_BANDS, LANGUAGES } from '../../shared/types';
+import { useReadOnly } from '../access';
 import { api } from '../api';
 import { useCatalog } from '../catalog';
 
@@ -86,6 +87,7 @@ function sortBooks(books: CatalogBook[], sort: string): CatalogBook[] {
 }
 
 export function Books() {
+  const readOnly = useReadOnly();
   const { books, loaded, review } = useCatalog();
   const [params, setParams] = useSearchParams();
   const tab = (params.get('tab') as Tab) || 'search';
@@ -100,12 +102,14 @@ export function Books() {
     <div className="stack">
       <header className="page-head">
         <h1>Find</h1>
-        <Link className="button" to="/books/add">
-          + Add book
-        </Link>
+        {!readOnly && (
+          <Link className="button" to="/books/add">
+            + Add book
+          </Link>
+        )}
       </header>
       <div className="segmented">
-        {(['search', 'series', 'authors', 'ask'] as Tab[]).map((t) => (
+        {((readOnly ? ['search', 'series', 'authors'] : ['search', 'series', 'authors', 'ask']) as Tab[]).map((t) => (
           <button key={t} className={tab === t ? 'active' : ''} onClick={() => setParam('tab', t === 'search' ? '' : t)}>
             {t === 'search' ? 'Search' : t === 'series' ? 'Series' : t === 'authors' ? 'Authors' : 'Ask'}
           </button>
@@ -115,7 +119,7 @@ export function Books() {
       {loaded && tab === 'search' && <SearchTab books={books} review={review} params={params} setParam={setParam} />}
       {loaded && tab === 'series' && <SeriesTab books={books} />}
       {loaded && tab === 'authors' && <AuthorsTab books={books} onPick={(a) => setParams(new URLSearchParams({ author: a }), { replace: true })} />}
-      {loaded && tab === 'ask' && <AskTab />}
+      {loaded && tab === 'ask' && !readOnly && <AskTab />}
     </div>
   );
 }
@@ -123,6 +127,7 @@ export function Books() {
 // ---------------------------------------------------------------- search
 
 function SearchTab({ books, review, params, setParam }: { books: CatalogBook[]; review: number; params: URLSearchParams; setParam: (k: string, v: string) => void }) {
+  const readOnly = useReadOnly();
   const q = params.get('q') ?? '';
   const sort = params.get('sort') ?? (q ? 'relevance' : 'title');
   const filters = Object.fromEntries(FILTER_KEYS.map((k) => [k, params.get(k) ?? ''])) as unknown as Filters;
@@ -226,12 +231,12 @@ function SearchTab({ books, review, params, setParam }: { books: CatalogBook[]; 
           {results.length} book{results.length === 1 ? '' : 's'}
         </span>
         <span>
-          {review > 0 && (
+          {!readOnly && review > 0 && (
             <Link to="/review">
               {review} waiting for review
             </Link>
           )}
-          {review > 0 && ' · '}
+          {!readOnly && review > 0 && ' · '}
           <a href="/api/export.csv">Export CSV</a>
         </span>
       </div>

@@ -39,19 +39,43 @@ export async function verify(secret: string, payload: string, signature: string)
 export const SESSION_COOKIE = 'hl_session';
 export const SESSION_DAYS = 90;
 
-export async function makeSessionToken(secret: string, now = Date.now()): Promise<string> {
+/** "full" = the household password; "viewer" = the view-only (guest) password. */
+export type Role = 'full' | 'viewer';
+
+export async function makeSessionToken(secret: string, now = Date.now(), role: Role = 'full'): Promise<string> {
   const exp = now + SESSION_DAYS * 86_400_000;
-  const payload = `v1.${exp}`;
+  const payload = `v2.${role}.${exp}`;
   return `${payload}.${await sign(secret, payload)}`;
 }
 
-export async function checkSessionToken(secret: string, token: string | undefined, now = Date.now()): Promise<boolean> {
-  if (!token) return false;
+/** The session's role if the token is genuine and unexpired, else null. (v1 tokens predate roles: full.) */
+export async function checkSessionToken(secret: string, token: string | undefined, now = Date.now()): Promise<Role | null> {
+  if (!token) return null;
   const parts = token.split('.');
-  if (parts.length !== 3 || parts[0] !== 'v1') return false;
-  const exp = Number(parts[1]);
-  if (!Number.isFinite(exp) || exp < now) return false;
-  return verify(secret, `${parts[0]}.${parts[1]}`, parts[2]);
+  let role: Role;
+  let exp: number;
+  let payload: string;
+  if (parts.length === 3 && parts[0] === 'v1') {
+    role = 'full';
+    exp = Number(parts[1]);
+    payload = `${parts[0]}.${parts[1]}`;
+  } else if (parts.length === 4 && parts[0] === 'v2' && (parts[1] === 'full' || parts[1] === 'viewer')) {
+    role = parts[1];
+    exp = Number(parts[2]);
+    payload = `${parts[0]}.${parts[1]}.${parts[2]}`;
+  } else return null;
+  if (!Number.isFinite(exp) || exp < now) return null;
+  return (await verify(secret, payload, parts[parts.length - 1])) ? role : null;
+}
+
+/**
+ * What a view-only session may do: read. Every change (any non-GET request) is refused, and so are
+ * reads that reach outside services (book database lookups); AI calls are all POSTs.
+ */
+export function viewerMayRequest(method: string, path: string): boolean {
+  if (path.endsWith('/logout')) return true;
+  if (method !== 'GET' && method !== 'HEAD') return false;
+  return !/\/lookup\//.test(path);
 }
 
 /** Constant-time comparison of two strings via their HMACs. */

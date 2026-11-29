@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import type { Rect } from '../../shared/geometry';
+import { useReadOnly } from '../access';
 import { api } from '../api';
 import { reloadCatalog } from '../catalog';
 import { forgetPhoto } from '../scanQueue';
@@ -20,6 +21,7 @@ interface Data {
 }
 
 export function Bookcase() {
+  const readOnly = useReadOnly();
   const { id } = useParams();
   const nav = useNavigate();
   const [d, setD] = useState<Data | null>(null);
@@ -74,7 +76,7 @@ export function Bookcase() {
         <h1>
           {d.bookcase.room} › {d.bookcase.name}
         </h1>
-        {!editing && <button onClick={() => setEditing(true)}>Edit</button>}
+        {!editing && !readOnly && <button onClick={() => setEditing(true)}>Edit</button>}
       </header>
 
       {editing && (
@@ -151,7 +153,7 @@ export function Bookcase() {
           </div>
         );
       })}
-      {d.photos.some((p) => p.part === 'left') && d.photos.some((p) => p.part === 'right') && (
+      {!readOnly && d.photos.some((p) => p.part === 'left') && d.photos.some((p) => p.part === 'right') && (
         <div className="row between small">
           <span className="muted">{dedupe ?? 'Photographed in two parts. Books seen in both are counted once.'}</span>
           <button
@@ -183,7 +185,7 @@ export function Bookcase() {
           <h2>
             Shelf {s.idx} <span className="muted small">({s.items.length})</span>
           </h2>
-          <ShelfFacts shelfId={s.id} facts={facts.get(s.id)} onSaved={loadFacts} />
+          {!readOnly && <ShelfFacts shelfId={s.id} facts={facts.get(s.id)} onSaved={loadFacts} />}
           <ol className="shelf-items">
             {s.items.map((i) => (
               <li key={i.placement_id} className={i.placement_id === selected ? 'selected' : ''}>
@@ -211,7 +213,7 @@ export function Bookcase() {
                 {new Date(p.created_at.replace(' ', 'T') + 'Z').toLocaleString()} · {p.scope === 'all' ? 'whole bookcase' : `shelf ${p.scope.join(', ')}`}
                 {p.part !== 'whole' ? ` (${p.part} part)` : ''} · {p.status}
               </span>
-              <div className="row wrap">
+              {!readOnly && <div className="row wrap">
               {p.status === 'ready' && (
                 <Link className="button small" to={`/photos/${p.id}/changes`}>
                   Changes
@@ -234,7 +236,7 @@ export function Bookcase() {
               >
                 Delete
               </button>
-              </div>
+              </div>}
             </div>
           ))}
         </section>

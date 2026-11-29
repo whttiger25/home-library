@@ -1,18 +1,43 @@
 import { describe, expect, it } from 'vitest';
-import { checkImageSignature, checkSessionToken, makeSessionToken, passwordMatches, signedImageUrl } from '../src/worker/auth';
+import { checkImageSignature, checkSessionToken, makeSessionToken, passwordMatches, signedImageUrl, sign, viewerMayRequest } from '../src/worker/auth';
 
 const SECRET = 'test-secret';
 
 describe('session tokens', () => {
   it('accepts a fresh token and rejects tampered or expired ones', async () => {
     const t = await makeSessionToken(SECRET);
-    expect(await checkSessionToken(SECRET, t)).toBe(true);
-    expect(await checkSessionToken('other-secret', t)).toBe(false);
-    const [v, exp, sig] = t.split('.');
-    expect(await checkSessionToken(SECRET, `${v}.${Number(exp) + 1000}.${sig}`)).toBe(false);
+    expect(await checkSessionToken(SECRET, t)).toBe('full');
+    expect(await checkSessionToken('other-secret', t)).toBe(null);
+    const [v, role, exp, sig] = t.split('.');
+    expect(await checkSessionToken(SECRET, `${v}.${role}.${Number(exp) + 1000}.${sig}`)).toBe(null);
     const old = await makeSessionToken(SECRET, Date.now() - 100 * 86_400_000);
-    expect(await checkSessionToken(SECRET, old)).toBe(false);
-    expect(await checkSessionToken(SECRET, undefined)).toBe(false);
+    expect(await checkSessionToken(SECRET, old)).toBe(null);
+    expect(await checkSessionToken(SECRET, undefined)).toBe(null);
+  });
+
+  it('carries the role, which cannot be upgraded by editing the cookie', async () => {
+    const viewer = await makeSessionToken(SECRET, Date.now(), 'viewer');
+    expect(await checkSessionToken(SECRET, viewer)).toBe('viewer');
+    expect(await checkSessionToken(SECRET, viewer.replace('.viewer.', '.full.'))).toBe(null);
+  });
+
+  it('still accepts sessions from before roles existed, as full access', async () => {
+    const exp = Date.now() + 86_400_000;
+    const legacy = `v1.${exp}.${await sign(SECRET, `v1.${exp}`)}`;
+    expect(await checkSessionToken(SECRET, legacy)).toBe('full');
+  });
+});
+
+describe('view-only access', () => {
+  it('allows reading only', () => {
+    expect(viewerMayRequest('GET', '/api/catalog')).toBe(true);
+    expect(viewerMayRequest('GET', '/api/img/photos/1/work.jpg')).toBe(true);
+    expect(viewerMayRequest('GET', '/api/export.csv')).toBe(true);
+    expect(viewerMayRequest('POST', '/api/logout')).toBe(true);
+    for (const [m, path] of [['POST', '/api/photos'], ['POST', '/api/ask'], ['PATCH', '/api/books/1'], ['DELETE', '/api/photos/1'], ['PUT', '/api/settings'], ['POST', '/api/reorganize/propose'], ['POST', '/api/scan/parse']]) {
+      expect(viewerMayRequest(m, path)).toBe(false);
+    }
+    expect(viewerMayRequest('GET', '/api/lookup/search')).toBe(false); // reaches outside services
   });
 });
 

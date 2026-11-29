@@ -37,6 +37,27 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
     load();
   }, []);
 
+  if (me.role === 'viewer') {
+    return (
+      <div className="stack">
+        <header className="page-head">
+          <h1>Settings</h1>
+        </header>
+        <section className="card stack">
+          <p>You’re signed in with view-only access. You can browse and search the library; changes, scanning and AI features need the household password.</p>
+          <button
+            onClick={async () => {
+              await api('/logout', { method: 'POST' });
+              onChange();
+            }}
+          >
+            Sign out
+          </button>
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="stack">
       <header className="page-head">

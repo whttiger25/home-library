@@ -360,4 +360,52 @@ check(afterGive.find((b) => b.copy_id === giveBook.copy_id).status === 'given_aw
 check(afterGive.find((b) => b.copy_id === keepBook.copy_id).status === 'on_shelf', 'a kept book is never removed');
 check(!(await call('/outgrown')).books.some((b) => b.copy_id === giveBook.copy_id), 'gone book leaves the outgrown list');
 
+// ------------------------------------------------------------------ view-only password
+console.log('view-only access');
+const GUEST = process.env.GUEST_PASSWORD ?? 'guest-password';
+let guestCookie = '';
+async function guest(path, { method = 'GET', json } = {}) {
+  const res = await fetch(`${BASE}/api${path}`, {
+    method,
+    headers: { cookie: guestCookie, ...(json ? { 'Content-Type': 'application/json' } : {}) },
+    body: json ? JSON.stringify(json) : undefined,
+  });
+  const set = res.headers.get('set-cookie');
+  if (set) guestCookie = set.split(';')[0];
+  const text = await res.text();
+  return { status: res.status, body: text && res.headers.get('content-type')?.includes('json') ? JSON.parse(text) : text };
+}
+check((await guest('/login', { method: 'POST', json: { password: GUEST } })).status === 200, 'view-only password signs in');
+check((await guest('/me')).body.role === 'viewer', 'session is view-only');
+const gcat = await guest('/catalog');
+check(gcat.status === 200 && gcat.body.books.length > 0, 'can browse the catalog');
+const anyBook = gcat.body.books.find((b) => b.location);
+check((await guest(`/books/${anyBook.copy_id}`)).status === 200, 'can open a book page');
+check((await guest(`/img/photos/${anyBook.location.photo_id}/work.jpg`)).status === 200, 'can see photos ("Show me")');
+check((await guest('/export.csv')).status === 200, 'can export CSV');
+const usageBefore = (await call('/usage')).budget.calls;
+const refused = [
+  ['POST', '/ask', { question: 'books about trains' }],
+  ['POST', '/scan/parse', { description: 'Bookcase #1' }],
+  ['POST', '/photos', null],
+  ['PATCH', `/books/${anyBook.copy_id}`, { notes: 'hacked' }],
+  ['DELETE', `/books/${anyBook.copy_id}`, null],
+  ['POST', '/rooms', { name: 'Attic' }],
+  ['PUT', '/settings', { monthly_cap_usd: 500 }],
+  ['POST', '/reorganize/propose', {}],
+  ['POST', '/review/relookup', {}],
+  ['POST', '/lookup/isbn', { isbn: '9780140328721' }],
+  ['GET', '/lookup/search?title=Matilda', null],
+  ['PUT', '/child', { name: 'X', age: 1, birth_month: null, reading_min: 1, reading_max: 2 }],
+];
+for (const [method, path, json] of refused) {
+  const r = await guest(path, { method, json: json ?? undefined });
+  check(r.status === 403 && r.body.code === 'read_only', `refused: ${method} ${path.split('?')[0]}`);
+}
+check((await call(`/books/${anyBook.copy_id}`)).copy.notes !== 'hacked', 'nothing was changed');
+check((await call('/usage')).budget.calls === usageBefore, 'no AI calls were made');
+check((await guest('/logout', { method: 'POST' })).status === 200, 'can sign out');
+check((await guest('/me')).status === 401, 'signed out');
+check((await guest('/login', { method: 'POST', json: { password: 'nope' } })).status === 401, 'wrong password still refused');
+
 console.log('\nALL CHECKS PASSED');
