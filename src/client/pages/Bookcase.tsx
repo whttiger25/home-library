@@ -24,6 +24,7 @@ export function Bookcase() {
   const nav = useNavigate();
   const [d, setD] = useState<Data | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
+  const [dedupe, setDedupe] = useState<string | null>(null);
   useEffect(() => {
     if (selected == null) return;
     document.querySelector('.photo-block:not(.dim)')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -145,6 +146,27 @@ export function Bookcase() {
           </div>
         );
       })}
+      {d.photos.some((p) => p.part === 'left') && d.photos.some((p) => p.part === 'right') && (
+        <div className="row between small">
+          <span className="muted">{dedupe ?? 'Photographed in two parts. Books seen in both are counted once.'}</span>
+          <button
+            disabled={dedupe === 'Checking…'}
+            onClick={async () => {
+              setDedupe('Checking…');
+              try {
+                const r = await api<{ removed: number }>(`/bookcases/${id}/dedupe-halves`, { method: 'POST' });
+                setDedupe(r.removed ? `Merged ${r.removed} book${r.removed === 1 ? '' : 's'} that both photos showed.` : 'No duplicates between the two parts.');
+                load();
+                reloadCatalog();
+              } catch (e) {
+                setDedupe(e instanceof Error ? e.message : String(e));
+              }
+            }}
+          >
+            Check for duplicates
+          </button>
+        </div>
+      )}
       {shown.length === 0 && (
         <div className="card">
           No photo yet. <Link to="/scan">Scan this bookcase</Link>.

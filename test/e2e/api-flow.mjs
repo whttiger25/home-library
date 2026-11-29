@@ -287,6 +287,12 @@ shelf3 = (await call(`/bookcases/${case3.id}`)).shelves[0].items;
 check(shelf3.map((i) => i.title).join('|') === order.join('|'), 'right part untouched; still 7 books in order');
 check((await call('/catalog')).books.filter((x) => x.title === 'Coraline').length === 1, 'no duplicates after the rescan');
 
+console.log('split shelf: merge check is safe to repeat');
+const dd = await call(`/bookcases/${case3.id}/dedupe-halves`, { method: 'POST' });
+check(dd.removed === 0, 'no duplicates left to merge');
+shelf3 = (await call(`/bookcases/${case3.id}`)).shelves[0].items;
+check(shelf3.map((i) => i.title).join('|') === order.join('|'), 'shelf unchanged after the check');
+
 console.log('review: look up again');
 const openBefore = (await call('/review')).items.length;
 const rl = await call('/review/relookup', { method: 'POST' });

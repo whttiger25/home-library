@@ -8,27 +8,46 @@ export const isPart = (v: unknown): v is Part => typeof v === 'string' && (PARTS
 export const otherHalf = (p: Part): Part | null => (p === 'left' ? 'right' : p === 'right' ? 'left' : null);
 
 /**
- * How many books at the end of the left photo are the same as the books at the start of the
- * right photo. Matches the *sequence* of titles (not just names), so two real copies of a book
- * standing side by side are not mistaken for an overlap. Blank (unreadable) titles don't count
- * either way; at least half of the overlapping pairs must be readable and agree.
+ * Which books the left and right photos both show. Slides the start of the right photo along the
+ * end of the left photo and picks the position where the most titles agree, then returns the run
+ * of positions from the first to the last agreeing pair (a misread book in between counts as the
+ * same book). Books past the overlap that disagree are left alone: they might be real, different
+ * books.
+ *
+ * Needs at least two agreeing titles, at least 60% of readable pairs agreeing, so two real copies
+ * of a book on either side are not merged. The exception is a single shared book exactly at the
+ * seam (last of the left photo = first of the right one).
+ *
+ * Returns pairs of [index in left, index in right].
  */
-export function findOverlap(left: (string | null)[], right: (string | null)[], maxK = 10): number {
-  for (let k = Math.min(maxK, left.length, right.length); k >= 1; k--) {
+export function alignHalves(left: (string | null)[], right: (string | null)[]): [number, number][] {
+  let best: { agree: number; known: number; span: [number, number][] } | null = null;
+  for (let s = 0; s < left.length; s++) {
+    const pairs: [number, number][] = [];
+    const agreeAt: number[] = [];
     let known = 0;
-    let agree = 0;
-    for (let i = 0; i < k; i++) {
-      const a = left[left.length - k + i]?.trim();
-      const b = right[i]?.trim();
+    for (let i = s, j = 0; i < left.length && j < right.length; i++, j++) {
+      pairs.push([i, j]);
+      const a = left[i]?.trim();
+      const b = right[j]?.trim();
       if (!a || !b) continue;
       known++;
-      if (titleSimilarity(a, b) >= 0.7) agree++; // looser than elsewhere: the sequence must match too
+      if (titleSimilarity(a, b) >= 0.7) agreeAt.push(pairs.length - 1); // looser than elsewhere: the order must match too
     }
-    if (known === 0 || agree < Math.ceil(k / 2)) continue;
-    const allowed = k >= 4 ? 1 : 0; // one misread spine tolerated in a longer overlap
-    if (known - agree <= allowed) return k;
+    const agree = agreeAt.length;
+    if (agree === 0 || agree / known < 0.6) continue;
+    const seamOnly = agree === 1 && pairs.length === 1;
+    if (agree < 2 && !seamOnly) continue;
+    if (!best || agree > best.agree || (agree === best.agree && known < best.known)) {
+      best = { agree, known, span: pairs.slice(agreeAt[0], agreeAt[agree - 1] + 1) };
+    }
   }
-  return 0;
+  return best?.span ?? [];
+}
+
+/** Number of books shared by the two photos (see alignHalves). */
+export function findOverlap(left: (string | null)[], right: (string | null)[]): number {
+  return alignHalves(left, right).length;
 }
 
 /**

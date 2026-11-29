@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findOverlap, shelfOrderKey } from '../src/shared/overlap';
+import { alignHalves, findOverlap, shelfOrderKey } from '../src/shared/overlap';
 
 describe('findOverlap', () => {
   const left = ['Matilda', 'The BFG', 'The Twits', 'Wonder', 'Holes'];
@@ -37,5 +37,21 @@ describe('shelfOrderKey', () => {
     expect(shelfOrderKey('left', 0.95)).toBeLessThan(shelfOrderKey('right', 0.05));
     expect(shelfOrderKey('whole', 0.3)).toBe(0.3);
     expect(shelfOrderKey(null, 0.7)).toBe(0.7);
+  });
+});
+
+describe('alignHalves on a real shelf', () => {
+  it('finds a six-book overlap even when the photos disagree past it', () => {
+    // From the Counter Shelf: the left photo carries on past The Big Cheese with two spines the
+    // right photo reads differently.
+    const left = ['The Friend Ship', 'Counting on Katherine', 'Grace Goes to Washington', 'The Cool Bean', 'Llama Llama Time to Share',
+      'Shark Lady', 'Dinosaur Lady', 'The Big Cheese', 'The Human Body', 'Butterfly Child'];
+    const right = ['Grace Goes to Washington', 'The Cool Bean', 'Llama Llama Time to Share', 'Shark lady', 'Dinosaur Lady', 'The Big Cheese',
+      'What Do You Do with an Idea?', "Bruce's Big Storm", "Farmer Eva's Green Garden Life", 'The Snail and the Whale'];
+    expect(alignHalves(left, right)).toEqual([[2, 0], [3, 1], [4, 2], [5, 3], [6, 4], [7, 5]]);
+  });
+
+  it('counts a misread book between agreeing ones as the same book', () => {
+    expect(alignHalves(['A', 'Matilda', 'The BFG', 'Holes'], ['Matilda', 'The B.F.G. Giant', 'Holes', 'Z'])).toEqual([[1, 0], [2, 1], [3, 2]]);
   });
 });

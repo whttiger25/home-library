@@ -1,7 +1,9 @@
 // Rooms and bookcases.
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { recomputePositions } from '../books';
 import { all, ensureShelves, first, insertId, parseJson, run } from '../db';
+import { dedupeHalves } from '../pipeline';
 import type { Env } from '../env';
 
 export const library = new Hono<{ Bindings: Env }>();
@@ -149,4 +151,29 @@ library.get('/bookcases/:id', async (c) => {
         .map((i) => ({ ...i, authors: parseJson<string[]>(i.authors, []), bbox: parseJson(i.bbox, null) })),
     })),
   });
+});
+
+/**
+ * For shelves photographed in a left and a right part: merge books that both photos counted.
+ * Runs automatically for new photos; this also cleans up books already in the catalog.
+ */
+library.post('/bookcases/:id/dedupe-halves', async (c) => {
+  const db = c.env.DB;
+  const id = Number(c.req.param('id'));
+  const shelves = await all<{ shelf_id: number; idx: number; left_photo: number | null }>(
+    db,
+    `SELECT s.id AS shelf_id, s.idx,
+            (SELECT ph.id FROM photos ph WHERE ph.bookcase_id = s.bookcase_id AND ph.part = 'left'
+               AND EXISTS (SELECT 1 FROM placements x WHERE x.photo_id = ph.id AND x.shelf_id = s.id AND x.current = 1)
+             ORDER BY ph.id DESC LIMIT 1) AS left_photo
+       FROM shelves s WHERE s.bookcase_id = ?`,
+    id,
+  );
+  let removed = 0;
+  for (const s of shelves) {
+    if (!s.left_photo) continue;
+    removed += await dedupeHalves(c.env, s.left_photo, id, 'left', s.idx, s.shelf_id, true);
+  }
+  if (removed) await recomputePositions(db, shelves.map((s) => s.shelf_id));
+  return c.json({ removed });
 });
