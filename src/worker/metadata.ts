@@ -203,7 +203,10 @@ export async function lookupIsbn(raw: string): Promise<Candidate[]> {
 }
 
 export function scoreCandidate(read: { title: string; author?: string | null; language?: string | null }, c: Candidate): number {
-  const t = titleSimilarity(read.title, c.title);
+  // Spines often print "Title: Subtitle" while the databases store the subtitle separately,
+  // so compare against both the bare title and title + subtitle.
+  const full = c.subtitle ? `${c.title}: ${c.subtitle}` : c.title;
+  const t = Math.max(titleSimilarity(read.title, c.title), titleSimilarity(read.title, full));
   const a = authorSimilarity(read.author, c.authors);
   let s = 0.75 * t + 0.25 * a;
   if (read.language && c.language && read.language !== c.language) s -= 0.05;

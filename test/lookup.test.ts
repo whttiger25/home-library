@@ -100,3 +100,20 @@ describe('ISBN lookup', () => {
     expect(s['Open Library']).toBe('ok'); // reachable, just doesn't have it
   });
 });
+
+describe('titles with subtitles', () => {
+  const read = { title: 'A More Perfect Union: The Story of Our Constitution', author: 'Maestro', language: 'en' };
+  it('matches a spine that prints the subtitle to a record that stores it separately', () => {
+    const gb = { title: 'A More Perfect Union', subtitle: 'The Story of Our Constitution', authors: ['Betsy Maestro', 'Giulio Maestro'], source: 'googlebooks' as const };
+    expect(scoreCandidate(read, gb)).toBeGreaterThanOrEqual(0.85);
+  });
+  it('still rejects a different book by the same authors', () => {
+    const other = { title: 'Struggle for a Continent', subtitle: 'The French and Indian Wars: 1689-1763', authors: ['Betsy Maestro'], source: 'googlebooks' as const };
+    expect(scoreCandidate(read, other)).toBeLessThan(0.6);
+  });
+  it('does not treat a series name alone as a match for a titled book in it', () => {
+    const spine = { title: 'Magic Tree House: Dinosaurs Before Dark', author: 'Osborne', language: 'en' };
+    const seriesOnly = { title: 'Magic Tree House', authors: ['Mary Pope Osborne'], source: 'openlibrary' as const };
+    expect(scoreCandidate(spine, seriesOnly)).toBeLessThan(0.85);
+  });
+});
