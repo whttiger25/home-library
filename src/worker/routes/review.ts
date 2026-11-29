@@ -1,0 +1,139 @@
+// Review queue and the fallbacks (cover photo, barcode, ISBN) used by review and manual add.
+import { Hono } from 'hono';
+import { z } from 'zod';
+import { cleanIsbn } from '../../shared/text';
+import type { Candidate } from '../../shared/types';
+import { findOrCreateWork, linkPlacement, recomputePositions } from '../books';
+import { callClaude, imageBlock } from '../claude';
+import { all, first, parseJson, run } from '../db';
+import type { Env } from '../env';
+import { findCandidates, lookupIsbn } from '../metadata';
+import { CoverSchema, coverPrompt } from '../prompts';
+
+export const review = new Hono<{ Bindings: Env }>();
+
+export const CandidateBody = z.object({
+  title: z.string().trim().min(1),
+  subtitle: z.string().nullish(),
+  authors: z.array(z.string()).default([]),
+  isbn: z.string().nullish(),
+  cover_url: z.string().nullish(),
+  publish_year: z.number().nullish(),
+  language: z.string().nullish(),
+  subjects: z.array(z.string()).optional(),
+  series: z.string().nullish(),
+  page_count: z.number().nullish(),
+  ol_key: z.string().nullish(),
+  gb_id: z.string().nullish(),
+  source: z.enum(['openlibrary', 'googlebooks', 'claude', 'manual']).default('manual'),
+  score: z.number().optional(),
+});
+
+review.get('/review', async (c) => {
+  const state = c.req.query('state') === 'deeper' ? 'deeper' : 'open';
+  const rows = await all<Record<string, unknown> & { candidates: string; bbox: string | null; authors?: string }>(
+    c.env.DB,
+    `SELECT ri.id, ri.reason, ri.candidates, ri.state, ri.created_at, ri.placement_id,
+            p.bbox, p.read_title, p.read_author, p.spine_text, p.confidence, p.read_language, p.photo_id,
+            ph.width AS photo_w, ph.height AS photo_h,
+            s.idx AS shelf, b.id AS bookcase_id, b.name AS bookcase, r.name AS room
+       FROM review_items ri
+       JOIN placements p ON p.id = ri.placement_id
+       JOIN shelves s ON s.id = p.shelf_id JOIN bookcases b ON b.id = s.bookcase_id JOIN rooms r ON r.id = b.room_id
+       LEFT JOIN photos ph ON ph.id = p.photo_id
+      WHERE ri.state = ? ORDER BY ri.photo_id, s.idx, p.position LIMIT 200`,
+    state,
+  );
+  const counts = await all<{ state: string; n: number }>(c.env.DB, "SELECT state, COUNT(*) AS n FROM review_items WHERE state != 'resolved' GROUP BY state");
+  return c.json({
+    items: rows.map((r) => ({ ...r, candidates: parseJson<Candidate[]>(r.candidates, []), bbox: parseJson(r.bbox, null) })),
+    counts: Object.fromEntries(counts.map((x) => [x.state, x.n])),
+  });
+});
+
+async function resolveItem(env: Env, itemId: number, resolution: string) {
+  await run(env.DB, "UPDATE review_items SET state = 'resolved', resolution = ?, resolved_at = datetime('now') WHERE id = ?", resolution, itemId);
+}
+
+review.post('/review/:id/resolve', async (c) => {
+  const id = Number(c.req.param('id'));
+  const body = z
+    .discriminatedUnion('action', [
+      z.object({ action: z.literal('accept'), candidate: CandidateBody }),
+      z.object({ action: z.literal('not_book') }),
+      z.object({ action: z.literal('deeper') }),
+      z.object({ action: z.literal('reopen') }),
+    ])
+    .parse(await c.req.json());
+  const item = await first<{ id: number; placement_id: number; state: string }>(c.env.DB, 'SELECT id, placement_id, state FROM review_items WHERE id = ?', id);
+  if (!item) return c.json({ error: 'not found' }, 404);
+
+  if (body.action === 'deeper') {
+    await run(c.env.DB, "UPDATE review_items SET state = 'deeper' WHERE id = ?", id);
+    return c.json({ ok: true });
+  }
+  if (body.action === 'reopen') {
+    await run(c.env.DB, "UPDATE review_items SET state = 'open' WHERE id = ?", id);
+    return c.json({ ok: true });
+  }
+  if (body.action === 'not_book') {
+    await run(c.env.DB, "UPDATE placements SET match_state = 'not_book' WHERE id = ?", item.placement_id);
+    await resolveItem(c.env, id, 'not a book');
+    const p = await first<{ shelf_id: number }>(c.env.DB, 'SELECT shelf_id FROM placements WHERE id = ?', item.placement_id);
+    if (p) await recomputePositions(c.env.DB, [p.shelf_id]);
+    return c.json({ ok: true });
+  }
+
+  const w = await findOrCreateWork(c.env.DB, body.candidate as Candidate);
+  const copyId = await linkPlacement(c.env.DB, item.placement_id, w.id);
+  await resolveItem(c.env, id, `accepted: ${body.candidate.title}`);
+  if (w.created) await c.env.JOBS.send({ type: 'classify', workIds: [w.id] });
+  return c.json({ ok: true, copy_id: copyId, work_id: w.id });
+});
+
+// ---------- lookups (used by review fallbacks and manual add) ----------
+
+review.post('/lookup/isbn', async (c) => {
+  const { isbn } = z.object({ isbn: z.string() }).parse(await c.req.json());
+  const clean = cleanIsbn(isbn);
+  if (!clean) return c.json({ error: 'That doesn’t look like a valid ISBN.' }, 400);
+  return c.json({ candidates: await lookupIsbn(clean), isbn: clean });
+});
+
+review.get('/lookup/search', async (c) => {
+  const title = c.req.query('title') ?? '';
+  const author = c.req.query('author') ?? '';
+  const language = c.req.query('language') || null;
+  if (!title.trim()) return c.json({ candidates: [] });
+  return c.json({ candidates: await findCandidates({ title, author, language }) });
+});
+
+/** Identify a book from a cover photo (front or back). Body: image/jpeg. */
+review.post('/lookup/cover', async (c) => {
+  const key = `covers/${Date.now()}-${crypto.randomUUID()}.jpg`;
+  await c.env.PHOTOS.put(key, c.req.raw.body!, { httpMetadata: { contentType: 'image/jpeg' } });
+  const prompt = coverPrompt();
+  const r = await callClaude(c.env, {
+    purpose: 'identify_cover',
+    schema: CoverSchema,
+    system: prompt.system,
+    content: [await imageBlock(c.env, new URL(c.req.url).origin, key), { type: 'text', text: prompt.text }],
+    effort: 'medium',
+    maxTokens: 4000,
+  });
+  const fromClaude: Candidate = {
+    title: r.title,
+    subtitle: r.subtitle || null,
+    authors: r.authors,
+    isbn: cleanIsbn(r.isbn),
+    language: r.language || null,
+    series: r.series || null,
+    source: 'claude',
+  };
+  let candidates: Candidate[] = [];
+  if (fromClaude.isbn) candidates = await lookupIsbn(fromClaude.isbn);
+  if (candidates.length === 0 && r.title) candidates = await findCandidates({ title: r.title, author: r.authors[0], language: r.language });
+  // Cover photos are kept only for this lookup.
+  c.executionCtx.waitUntil(c.env.PHOTOS.delete(key));
+  return c.json({ identified: fromClaude, confidence: r.confidence, age_label: r.age_label, candidates: [fromClaude, ...candidates].slice(0, 4) });
+});

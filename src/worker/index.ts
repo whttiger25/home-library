@@ -1,0 +1,176 @@
+import { Hono } from 'hono';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { ZodError } from 'zod';
+import { SESSION_COOKIE, SESSION_DAYS, checkImageSignature, checkSessionToken, makeSessionToken, passwordMatches } from './auth';
+import { AiNotConfiguredError, BudgetExceededError, ClaudeOutputError, getBudget } from './claude';
+import { all, run, setSetting } from './db';
+import type { Env, Job } from './env';
+import { setGoogleBooksKey } from './metadata';
+import { failJob, handleJob, isPermanent } from './pipeline';
+import { books } from './routes/books';
+import { library } from './routes/library';
+import { review } from './routes/review';
+import { scan } from './routes/scan';
+
+const app = new Hono<{ Bindings: Env }>().basePath('/api');
+
+app.onError((err, c) => {
+  if (err instanceof ZodError) return c.json({ error: 'Invalid request', details: err.issues }, 400);
+  if (err instanceof BudgetExceededError) return c.json({ error: err.message, code: 'budget' }, 402);
+  if (err instanceof AiNotConfiguredError) return c.json({ error: err.message, code: 'ai_not_configured' }, 503);
+  if (err instanceof ClaudeOutputError) return c.json({ error: err.message }, 502);
+  console.error(err);
+  return c.json({ error: err.message || 'Server error' }, 500);
+});
+
+app.get('/health', (c) => c.json({ ok: true }));
+
+// ---------- auth ----------
+
+const LOGIN_WINDOW_MS = 15 * 60_000;
+const LOGIN_MAX_FAILS = 10;
+
+app.post('/login', async (c) => {
+  const secret = c.env.SESSION_SECRET;
+  const password = c.env.HOUSEHOLD_PASSWORD;
+  if (!secret || !password) return c.json({ error: 'Server not configured: set SESSION_SECRET and HOUSEHOLD_PASSWORD secrets.' }, 500);
+  const ip = c.req.header('cf-connecting-ip') ?? 'local';
+  const since = Date.now() - LOGIN_WINDOW_MS;
+  const [fails] = await all<{ n: number }>(c.env.DB, 'SELECT COUNT(*) AS n FROM login_attempts WHERE ip = ? AND at > ?', ip, since);
+  if ((fails?.n ?? 0) >= LOGIN_MAX_FAILS) return c.json({ error: 'Too many attempts. Try again in 15 minutes.' }, 429);
+
+  const body = (await c.req.json().catch(() => ({}))) as { password?: string };
+  if (!body.password || !(await passwordMatches(secret, body.password, password))) {
+    await run(c.env.DB, 'INSERT INTO login_attempts (ip, at) VALUES (?, ?)', ip, Date.now());
+    return c.json({ error: 'Wrong password' }, 401);
+  }
+  await run(c.env.DB, 'DELETE FROM login_attempts WHERE ip = ? OR at < ?', ip, since);
+  setCookie(c, SESSION_COOKIE, await makeSessionToken(secret), {
+    httpOnly: true,
+    secure: new URL(c.req.url).protocol === 'https:',
+    sameSite: 'Lax',
+    path: '/',
+    maxAge: SESSION_DAYS * 86400,
+  });
+  return c.json({ ok: true });
+});
+
+app.post('/logout', (c) => {
+  deleteCookie(c, SESSION_COOKIE, { path: '/' });
+  return c.json({ ok: true });
+});
+
+/** Signed image URLs fetched by the Claude API (no cookie). */
+app.get('/public-img/:key{.+}', async (c) => {
+  const key = decodeURIComponent(c.req.param('key'));
+  const ok = c.env.SESSION_SECRET && (await checkImageSignature(c.env.SESSION_SECRET, key, c.req.query('exp') ?? '', c.req.query('sig') ?? ''));
+  if (!ok) return c.text('forbidden', 403);
+  const obj = await c.env.PHOTOS.get(key);
+  if (!obj) return c.text('not found', 404);
+  return new Response(obj.body, { headers: { 'Content-Type': obj.httpMetadata?.contentType ?? 'image/jpeg' } });
+});
+
+// Everything below requires a session.
+app.use('*', async (c, next) => {
+  const secret = c.env.SESSION_SECRET;
+  if (!secret || !(await checkSessionToken(secret, getCookie(c, SESSION_COOKIE)))) return c.json({ error: 'Not signed in' }, 401);
+  await next();
+});
+
+app.get('/me', async (c) => {
+  const budget = await getBudget(c.env);
+  return c.json({ ok: true, ai_configured: Boolean(c.env.ANTHROPIC_API_KEY), model: c.env.CLAUDE_MODEL, budget });
+});
+
+/** Photos and crops for the app (session-protected). */
+app.get('/img/:key{.+}', async (c) => {
+  const key = decodeURIComponent(c.req.param('key'));
+  if (!key.startsWith('photos/')) return c.text('not found', 404);
+  const obj = await c.env.PHOTOS.get(key);
+  if (!obj) return c.text('not found', 404);
+  return new Response(obj.body, {
+    headers: { 'Content-Type': obj.httpMetadata?.contentType ?? 'image/jpeg', 'Cache-Control': 'private, max-age=604800, immutable' },
+  });
+});
+
+app.get('/usage', async (c) => {
+  const budget = await getBudget(c.env);
+  const monthStart = new Date().toISOString().slice(0, 7) + '-01 00:00:00';
+  const byPurpose = await all(
+    c.env.DB,
+    'SELECT purpose, COUNT(*) AS calls, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, SUM(cost_usd) AS cost_usd FROM ai_usage WHERE at >= ? GROUP BY purpose ORDER BY cost_usd DESC',
+    monthStart,
+  );
+  const allTime = await all<{ cost: number | null }>(c.env.DB, 'SELECT SUM(cost_usd) AS cost FROM ai_usage');
+  const counts = await all(
+    c.env.DB,
+    `SELECT (SELECT COUNT(*) FROM copies) AS books, (SELECT COUNT(*) FROM photos) AS photos,
+            (SELECT COUNT(*) FROM review_items WHERE state != 'resolved') AS review`,
+  );
+  return c.json({ budget, byPurpose, allTimeUsd: allTime[0]?.cost ?? 0, counts: counts[0] });
+});
+
+app.put('/settings', async (c) => {
+  const body = (await c.req.json()) as { monthly_alert_usd?: number; monthly_cap_usd?: number };
+  for (const k of ['monthly_alert_usd', 'monthly_cap_usd'] as const) {
+    const v = body[k];
+    if (v !== undefined) {
+      if (typeof v !== 'number' || v < 0 || v > 500) return c.json({ error: `${k} must be between 0 and 500` }, 400);
+      await setSetting(c.env.DB, k, String(v));
+    }
+  }
+  return c.json({ ok: true });
+});
+
+app.route('/', library);
+app.route('/', scan);
+app.route('/', review);
+app.route('/', books);
+
+// ---------- weekly backup (Cron Trigger) ----------
+
+const BACKUP_TABLES = ['rooms', 'bookcases', 'shelves', 'photos', 'photo_crops', 'works', 'copies', 'placements', 'review_items', 'settings', 'ai_usage'];
+const BACKUPS_KEPT = 8;
+
+export async function backup(env: Env): Promise<string> {
+  const data: Record<string, unknown[]> = {};
+  for (const t of BACKUP_TABLES) data[t] = await all(env.DB, `SELECT * FROM ${t}`);
+  const key = `backups/${new Date().toISOString().slice(0, 10)}.json`;
+  await env.PHOTOS.put(key, JSON.stringify({ version: 1, created_at: new Date().toISOString(), data }), {
+    httpMetadata: { contentType: 'application/json' },
+  });
+  const listed = await env.PHOTOS.list({ prefix: 'backups/' });
+  const old = listed.objects.map((o) => o.key).sort().slice(0, -BACKUPS_KEPT);
+  if (old.length) await env.PHOTOS.delete(old);
+  return key;
+}
+
+export default {
+  fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    setGoogleBooksKey(env.GOOGLE_BOOKS_API_KEY);
+    return app.fetch(request, env, ctx);
+  },
+
+  async queue(batch: MessageBatch<Job>, env: Env): Promise<void> {
+    setGoogleBooksKey(env.GOOGLE_BOOKS_API_KEY);
+    for (const msg of batch.messages) {
+      try {
+        await handleJob(env, msg.body);
+        msg.ack();
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        console.error(`job ${msg.body.type} failed (attempt ${msg.attempts}):`, message);
+        if (isPermanent(e) || msg.attempts >= 3) {
+          await failJob(env, msg.body, message);
+          msg.ack();
+        } else {
+          msg.retry({ delaySeconds: 20 * msg.attempts });
+        }
+      }
+    }
+  },
+
+  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(backup(env).then((k) => console.log(`backup written: ${k}`)));
+  },
+} satisfies ExportedHandler<Env, Job>;

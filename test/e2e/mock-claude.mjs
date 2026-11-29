@@ -1,0 +1,103 @@
+// A stand-in for the Claude Messages API for local end-to-end tests (no API key, no cost).
+// Returns canned structured outputs based on which prompt it receives.
+// Usage: node test/e2e/mock-claude.mjs  (listens on :4010)
+import http from 'node:http';
+
+let calls = 0;
+
+function reply(body) {
+  const system = typeof body.system === 'string' ? body.system : JSON.stringify(body.system);
+  const content = body.messages?.[0]?.content ?? [];
+  const text = content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+  const dims = /(\d+) x (\d+) pixels/.exec(text);
+  const W = dims ? Number(dims[1]) : 1000;
+  const H = dims ? Number(dims[2]) : 1000;
+
+  if (system.includes('turn a short description')) {
+    const shelf = /shelf (\d+)/i.exec(text);
+    return {
+      room_id: null, room_name: "Hannah's room", bookcase_id: null, bookcase_name: 'Bookcase #1',
+      whole_bookcase: !shelf, shelves: shelf ? [Number(shelf[1])] : [], understood: true, question: '',
+    };
+  }
+  if (system.includes('analyze photos of bookcases')) {
+    const one = /only shelf/.test(text);
+    const rows = one ? [[0.1, 0.9]] : [[0.05, 0.45], [0.55, 0.95]];
+    return {
+      photo_quality: 'fair',
+      quality_notes: 'slight glare on the right',
+      shelves: rows.map(([a, b]) => ({ x0: 0.03 * W, y0: a * H, x1: 0.97 * W, y1: b * H, approx_books: 5, notes: '' })),
+    };
+  }
+  if (system.includes('read book spines')) {
+    const w = W / 6;
+    const spine = (i, o) => ({ x: i * w + 5, y: 0.05 * H, w: w - 10, h: 0.9 * H, is_book: true, series: '', language: 'en', notes: '', ...o });
+    return {
+      spines: [
+        spine(0, { spine_text: 'MATILDA ROALD DAHL', title: 'Matilda', author: 'Roald Dahl', confidence: 'high' }),
+        spine(1, { spine_text: '¿DÓNDE ESTÁ SPOT? ERIC HILL', title: '¿Dónde está Spot?', author: 'Eric Hill', language: 'es', confidence: 'high' }),
+        spine(2, { spine_text: 'THOMAS', title: 'Thomas the Tank Engine', author: '', series: 'Thomas & Friends', confidence: 'medium' }),
+        spine(3, { spine_text: '', title: '', author: '', confidence: 'low', notes: 'spine blank' }),
+        spine(4, { spine_text: '', title: '', author: '', confidence: 'high', is_book: false, notes: 'storage box' }),
+      ],
+    };
+  }
+  if (system.includes('identify a book from a photo')) {
+    return { title: 'The Gruffalo', subtitle: '', authors: ['Julia Donaldson'], series: '', isbn: '', language: 'en', age_label: '', confidence: 'high' };
+  }
+  if (system.includes('classify books')) {
+    const ids = [...text.matchAll(/"id":(\d+)/g)].map((m) => Number(m[1]));
+    return {
+      books: ids.map((id) => ({
+        id, language: 'en', genre: 'picture book', fiction: true, themes: ['friendship'], age_band: 'picture',
+        age_reason: 'Picture book for young children', size_class: 'picture', series: '', series_index: null,
+      })),
+    };
+  }
+  throw new Error('unknown prompt: ' + system.slice(0, 80));
+}
+
+http
+  .createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => (raw += c));
+    req.on('end', () => {
+      try {
+        const body = JSON.parse(raw);
+        const out = reply(body);
+        calls++;
+        const msg = {
+          id: `msg_mock_${calls}`,
+          type: 'message',
+          role: 'assistant',
+          model: body.model,
+          content: [{ type: 'text', text: JSON.stringify(out) }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: { input_tokens: 3000, output_tokens: 600, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        };
+        if (body.stream) {
+          // Server-sent events, as the real API streams them.
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+          const text = msg.content[0].text;
+          send('message_start', { message: { ...msg, content: [], stop_reason: null, usage: { ...msg.usage, output_tokens: 1 } } });
+          send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+          for (let i = 0; i < text.length; i += 200) send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: text.slice(i, i + 200) } });
+          send('content_block_stop', { index: 0 });
+          send('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: msg.usage.output_tokens } });
+          send('message_stop', {});
+          res.end();
+        } else {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(msg));
+        }
+        console.log(`[mock-claude] ${req.url} -> ok (${calls})`);
+      } catch (e) {
+        console.error('[mock-claude] error', e);
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: String(e) } }));
+      }
+    });
+  })
+  .listen(4010, () => console.log('[mock-claude] listening on :4010'));

@@ -1,0 +1,133 @@
+// Prompts and output schemas for each Claude task.
+import { z } from 'zod';
+import { AGE_BAND_IDS, SIZE_CLASSES } from '../shared/types';
+
+const HOUSEHOLD = `This app catalogs one family's home library: roughly 500-2,000 books, many of them children's books, including 100-200 Spanish-language children's books from Spain. Read Spanish text exactly as printed; never translate titles.`;
+
+// ---------- 1. Parse the user's description of a photo ----------
+
+export const ParseScopeSchema = z.object({
+  room_id: z.number().int().nullable().describe('id of an existing room if it matches, else null'),
+  room_name: z.string().describe('room name as it should be stored, e.g. "Hannah\'s room"'),
+  bookcase_id: z.number().int().nullable().describe('id of an existing bookcase in that room if it matches, else null'),
+  bookcase_name: z.string().describe('bookcase name, e.g. "Bookcase #1"'),
+  whole_bookcase: z.boolean().describe('true if the photo shows the entire bookcase'),
+  shelves: z.array(z.number().int()).describe('shelf numbers shown (1 = top) when not the whole bookcase; empty otherwise'),
+  understood: z.boolean().describe('false if the description is too vague to tell the room or bookcase'),
+  question: z.string().describe('if not understood, a short question to ask the user; otherwise empty'),
+});
+
+export function parseScopePrompt(description: string, library: { id: number; name: string; bookcases: { id: number; name: string }[] }[]) {
+  return {
+    system: `You turn a short description of a bookshelf photo into a structured location. ${HOUSEHOLD}
+Match existing rooms and bookcases loosely (case, punctuation, "#1" vs "1" vs "one", possessives). Only return an id when it clearly refers to that existing room or bookcase. Shelves are numbered from the top, starting at 1 ("top shelf" = 1). If the description names no shelf, assume the whole bookcase.`,
+    text: `Existing rooms and bookcases (JSON):\n${JSON.stringify(library)}\n\nDescription: ${description}`,
+  };
+}
+
+// ---------- 2. Layout: find the shelves in a bookcase photo ----------
+
+export const LayoutSchema = z.object({
+  photo_quality: z.enum(['good', 'fair', 'poor']),
+  quality_notes: z.string().describe('glare, blur, angle, cut-off parts; empty if none'),
+  shelves: z
+    .array(
+      z.object({
+        x0: z.number().describe('left edge of the books on this shelf, in image pixels'),
+        y0: z.number().describe('top edge (tallest book top), in image pixels'),
+        x1: z.number().describe('right edge, in image pixels'),
+        y1: z.number().describe('bottom edge (shelf board surface), in image pixels'),
+        approx_books: z.number().int(),
+        notes: z.string().describe('e.g. "mostly empty", "books lying flat", "partly cut off"; empty if none'),
+      }),
+    )
+    .describe('every horizontal shelf row that holds books, ordered top to bottom'),
+});
+
+export function layoutPrompt(width: number, height: number, scopeText: string) {
+  return {
+    system: `You analyze photos of bookcases. ${HOUSEHOLD}
+Find each horizontal shelf row that holds books. For each, give a tight bounding box around the books on that row (not the empty wood), in pixel coordinates of the image as given. Include shelves whose books are only partly visible. Order shelves top to bottom.`,
+    text: `The image is ${width} x ${height} pixels. The user describes this photo as: ${scopeText}`,
+  };
+}
+
+// ---------- 3. Read the spines in one shelf crop ----------
+
+export const SpinesSchema = z.object({
+  spines: z
+    .array(
+      z.object({
+        x: z.number().describe('left edge of the spine in crop pixels'),
+        y: z.number().describe('top edge in crop pixels'),
+        w: z.number().describe('width in crop pixels'),
+        h: z.number().describe('height in crop pixels'),
+        is_book: z.boolean().describe('false for boxes, binders, magazines holders, toys, decor'),
+        spine_text: z.string().describe('all legible text on the spine, verbatim'),
+        title: z.string().describe('best reading of the title; empty if unreadable'),
+        author: z.string().describe('author as printed; empty if not shown'),
+        series: z.string().describe('series name if shown or obvious, e.g. "Thomas & Friends"; else empty'),
+        language: z.string().describe('ISO 639-1 language of the spine text, e.g. "en" or "es"; empty if unknown'),
+        confidence: z.enum(['high', 'medium', 'low']).describe('high = title clearly legible and certain'),
+        notes: z.string().describe('e.g. "spine blank", "text too small", "partly hidden"; empty if none'),
+      }),
+    )
+    .describe('every spine on this shelf, ordered left to right'),
+});
+
+export function readShelfPrompt(width: number, height: number) {
+  return {
+    system: `You read book spines from a photo of one bookshelf row. ${HOUSEHOLD}
+List every item standing on the shelf from left to right, including thin picture books and items cut off at the left or right edge of the image. Give each a tight bounding box in pixel coordinates of this image. Spine text is often vertical; read it in whichever direction it runs.
+Only mark confidence "high" when the title is clearly legible and you are sure of it. If a spine has no legible text, still list it with an empty title, confidence "low" and a note. Use your knowledge of well-known children's books and series to complete partially visible titles, but lower the confidence when you do.`,
+    text: `This shelf image is ${width} x ${height} pixels.`,
+  };
+}
+
+// ---------- 4. Identify a book from a cover (or back cover) photo ----------
+
+export const CoverSchema = z.object({
+  title: z.string(),
+  subtitle: z.string(),
+  authors: z.array(z.string()),
+  series: z.string(),
+  isbn: z.string().describe('ISBN if printed and legible, digits only; else empty'),
+  language: z.string().describe('ISO 639-1, e.g. "es"'),
+  age_label: z.string().describe('publisher age label if printed, e.g. "a partir de 6 años"; else empty'),
+  confidence: z.enum(['high', 'medium', 'low']),
+});
+
+export function coverPrompt() {
+  return {
+    system: `You identify a book from a photo of its front or back cover. ${HOUSEHOLD}
+Return the title, authors, series, language, any printed ISBN and any printed age label.`,
+    text: 'Identify this book.',
+  };
+}
+
+// ---------- 5. Classify books (language, genre, age band, themes) ----------
+
+export const ClassifySchema = z.object({
+  books: z.array(
+    z.object({
+      id: z.number().int(),
+      language: z.string().describe('ISO 639-1 language of this edition'),
+      genre: z.string().describe('one short genre, e.g. "picture book", "fantasy", "history", "cookbook", "science"'),
+      fiction: z.boolean(),
+      themes: z.array(z.string()).describe('1-3 lowercase themes in English, e.g. "trains", "dinosaurs", "friendship"'),
+      age_band: z.enum(AGE_BAND_IDS),
+      age_reason: z.string().describe('one short reason for the age band'),
+      size_class: z.enum(SIZE_CLASSES).describe('physical format: board, picture (large thin), standard, oversized'),
+      series: z.string().describe('series name if part of a series; else empty'),
+      series_index: z.number().nullable().describe('number within the series if known'),
+    }),
+  ),
+});
+
+export function classifyPrompt(books: unknown[]) {
+  return {
+    system: `You classify books in a family's home library. ${HOUSEHOLD}
+Age bands: board (0-3), picture (3-7), early_reader (5-8), chapter (7-10), middle_grade (8-12), ya (12+), adult. Use publisher age labels (e.g. "a partir de 6 años") and subjects when given; otherwise use your knowledge of the book. Keep the language of the edition the family owns (a Spanish title means a Spanish edition).`,
+    text: `Classify each of these books. Return one entry per id.\n${JSON.stringify(books)}`,
+  };
+}

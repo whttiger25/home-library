@@ -1,0 +1,117 @@
+// One place for every Claude API call: budget check, structured output, usage logging.
+import Anthropic from '@anthropic-ai/sdk';
+import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
+import type { z } from 'zod';
+import { costUsd } from '../shared/cost';
+import { signedImageUrl } from './auth';
+import { all, getSetting, run } from './db';
+import type { Env } from './env';
+
+export class AiNotConfiguredError extends Error {
+  constructor() {
+    super('Claude API key is not set. Run: npx wrangler secret put ANTHROPIC_API_KEY');
+  }
+}
+
+export class BudgetExceededError extends Error {
+  constructor(spent: number, cap: number) {
+    super(`Monthly AI budget reached ($${spent.toFixed(2)} of $${cap.toFixed(2)}). Raise the cap in Settings to continue scanning.`);
+  }
+}
+
+export class ClaudeOutputError extends Error {}
+
+export interface Budget {
+  spent: number;
+  alert: number;
+  cap: number;
+  calls: number;
+}
+
+export async function getBudget(env: Env): Promise<Budget> {
+  const monthStart = new Date().toISOString().slice(0, 7) + '-01 00:00:00';
+  const [row] = await all<{ spent: number | null; calls: number }>(
+    env.DB,
+    'SELECT SUM(cost_usd) AS spent, COUNT(*) AS calls FROM ai_usage WHERE at >= ?',
+    monthStart,
+  );
+  const alert = Number((await getSetting(env.DB, 'monthly_alert_usd')) ?? env.MONTHLY_ALERT_USD ?? 5);
+  const cap = Number((await getSetting(env.DB, 'monthly_cap_usd')) ?? env.MONTHLY_CAP_USD ?? 10);
+  return { spent: row?.spent ?? 0, calls: row?.calls ?? 0, alert, cap };
+}
+
+export type ContentBlock = Anthropic.Beta.Messages.BetaContentBlockParam;
+
+/**
+ * An image block for an R2 object. In production Claude fetches a short-lived signed URL
+ * (keeps Worker CPU low); locally, where Claude cannot reach localhost, we inline base64.
+ */
+export async function imageBlock(env: Env, baseUrl: string, key: string): Promise<ContentBlock> {
+  const isLocal = /localhost|127\.0\.0\.1|^http:/.test(baseUrl);
+  if (!isLocal && env.SESSION_SECRET) {
+    return { type: 'image', source: { type: 'url', url: await signedImageUrl(env.SESSION_SECRET, baseUrl, key) } };
+  }
+  const obj = await env.PHOTOS.get(key);
+  if (!obj) throw new Error(`image not found: ${key}`);
+  const bytes = new Uint8Array(await obj.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: btoa(bin) } };
+}
+
+export async function callClaude<S extends z.ZodType>(
+  env: Env,
+  opts: {
+    purpose: string;
+    schema: S;
+    system: string;
+    content: ContentBlock[];
+    effort?: 'low' | 'medium' | 'high';
+    maxTokens?: number;
+  },
+): Promise<z.infer<S>> {
+  if (!env.ANTHROPIC_API_KEY) throw new AiNotConfiguredError();
+  const budget = await getBudget(env);
+  if (budget.spent >= budget.cap) throw new BudgetExceededError(budget.spent, budget.cap);
+
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 2, ...(env.ANTHROPIC_BASE_URL ? { baseURL: env.ANTHROPIC_BASE_URL } : {}) });
+  const model = env.CLAUDE_MODEL || 'claude-opus-5-5';
+  // Streaming keeps long requests (large max_tokens) within the SDK's HTTP timeout rules.
+  const stream = client.beta.messages.stream({
+    model,
+    max_tokens: opts.maxTokens ?? 16000,
+    // Server-side fallback: if a request is declined by a safety classifier, the API
+    // retries it on a suitable fallback model inside the same call.
+    betas: ['server-side-fallback-2026-07-01'],
+    fallbacks: 'default',
+    system: opts.system,
+    messages: [{ role: 'user', content: opts.content }],
+    output_config: { effort: opts.effort ?? 'medium', format: betaZodOutputFormat(opts.schema) },
+  });
+  const response = await stream.finalMessage();
+
+  const served = response.model || model;
+  await run(
+    env.DB,
+    'INSERT INTO ai_usage (purpose, model, input_tokens, output_tokens, cache_read_tokens, cost_usd) VALUES (?, ?, ?, ?, ?, ?)',
+    opts.purpose,
+    served,
+    response.usage.input_tokens,
+    response.usage.output_tokens,
+    response.usage.cache_read_input_tokens ?? 0,
+    costUsd(served, response.usage),
+  );
+
+  if (response.stop_reason === 'refusal') throw new ClaudeOutputError(`Claude declined the ${opts.purpose} request`);
+  if (response.stop_reason === 'max_tokens') throw new ClaudeOutputError(`Claude ran out of output space during ${opts.purpose}`);
+  const text = response.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new ClaudeOutputError(`Claude returned invalid JSON for ${opts.purpose}`);
+  }
+  const parsed = opts.schema.safeParse(json);
+  if (!parsed.success) throw new ClaudeOutputError(`Claude's ${opts.purpose} output didn't match the expected shape`);
+  return parsed.data as z.infer<S>;
+}

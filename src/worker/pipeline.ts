@@ -1,0 +1,295 @@
+// Background jobs: read a shelf crop -> match each spine to book data -> classify new books.
+import { cropBoxToPhoto, ownsBox } from '../shared/geometry';
+import type { Candidate } from '../shared/types';
+import { findOrCreateWork, linkPlacement, recomputePositions } from './books';
+import { AiNotConfiguredError, BudgetExceededError, callClaude, imageBlock } from './claude';
+import { all, first, insertId, parseJson, run } from './db';
+import type { Env, Job } from './env';
+import { findCandidates } from './metadata';
+import { ClassifySchema, SpinesSchema, classifyPrompt, readShelfPrompt } from './prompts';
+
+const MATCH_BATCH = 6; // keeps each job well under the Worker subrequest limit
+const CLASSIFY_BATCH = 20;
+const AUTO_ACCEPT_SCORE = 0.85;
+
+export async function handleJob(env: Env, job: Job): Promise<void> {
+  switch (job.type) {
+    case 'read_crop':
+      return readCrop(env, job.cropId, job.baseUrl);
+    case 'match':
+      return matchPlacements(env, job.placementIds);
+    case 'classify':
+      return classifyWorks(env, job.workIds);
+  }
+}
+
+/** Errors that retrying will not fix. */
+export function isPermanent(e: unknown): boolean {
+  return e instanceof AiNotConfiguredError || e instanceof BudgetExceededError;
+}
+
+/** Called when a job has failed for good: record it so the photo doesn't wait forever. */
+export async function failJob(env: Env, job: Job, error: string): Promise<void> {
+  if (job.type === 'read_crop') {
+    await run(env.DB, "UPDATE photo_crops SET status = 'failed', error = ? WHERE id = ?", error, job.cropId);
+    const c = await first<{ photo_id: number }>(env.DB, 'SELECT photo_id FROM photo_crops WHERE id = ?', job.cropId);
+    if (c) await maybeFinishPhoto(env, c.photo_id);
+  } else if (job.type === 'match') {
+    for (const id of job.placementIds) {
+      await sendToReview(env, id, `Lookup failed: ${error}`, []);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- read
+
+async function readCrop(env: Env, cropId: number, baseUrl: string): Promise<void> {
+  const crop = await first<{
+    id: number; photo_id: number; shelf_idx: number; x: number; y: number; w: number; h: number;
+    own_x0: number; own_x1: number; px_w: number; px_h: number; key: string; status: string;
+  }>(env.DB, 'SELECT * FROM photo_crops WHERE id = ?', cropId);
+  if (!crop || crop.status === 'done') return;
+  const photo = await first<{ id: number; bookcase_id: number }>(env.DB, 'SELECT id, bookcase_id FROM photos WHERE id = ?', crop.photo_id);
+  if (!photo) return;
+
+  const prompt = readShelfPrompt(crop.px_w, crop.px_h);
+  const result = await callClaude(env, {
+    purpose: 'read_shelf',
+    schema: SpinesSchema,
+    system: prompt.system,
+    content: [await imageBlock(env, baseUrl, crop.key), { type: 'text', text: prompt.text }],
+    effort: 'high',
+    maxTokens: 32000,
+  });
+
+  const shelf = await first<{ id: number }>(env.DB, 'SELECT id FROM shelves WHERE bookcase_id = ? AND idx = ?', photo.bookcase_id, crop.shelf_idx);
+  if (!shelf) throw new Error('shelf missing');
+
+  // Idempotent on retry: remove anything a previous attempt inserted for this crop.
+  await run(env.DB, 'DELETE FROM placements WHERE crop_id = ?', cropId);
+
+  const ids: number[] = [];
+  for (const s of result.spines) {
+    if (s.w <= 0 || s.h <= 0) continue;
+    const box = cropBoxToPhoto(s, crop, crop.px_w, crop.px_h);
+    if (!ownsBox(box, crop)) continue; // its neighbour crop counts this spine
+    const id = await insertId(
+      env.DB,
+      `INSERT INTO placements (shelf_id, photo_id, crop_id, bbox, confidence, spine_text, read_title, read_author, read_language, read_notes, match_state, current)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+      shelf.id,
+      photo.id,
+      cropId,
+      JSON.stringify(box),
+      s.confidence,
+      s.spine_text,
+      s.title,
+      s.author,
+      s.language || null,
+      [s.series && `series: ${s.series}`, s.notes].filter(Boolean).join('; ') || null,
+      s.is_book ? 'pending' : 'not_book',
+    );
+    if (s.is_book) ids.push(id);
+  }
+
+  await run(env.DB, "UPDATE photo_crops SET status = 'done', error = NULL WHERE id = ?", cropId);
+  for (let i = 0; i < ids.length; i += MATCH_BATCH) {
+    await env.JOBS.send({ type: 'match', placementIds: ids.slice(i, i + MATCH_BATCH) });
+  }
+  await recomputePositions(env.DB, [shelf.id]);
+  await maybeFinishPhoto(env, photo.id);
+}
+
+// ---------------------------------------------------------------- match
+
+async function sendToReview(env: Env, placementId: number, reason: string, candidates: Candidate[]): Promise<void> {
+  const p = await first<{ photo_id: number | null; match_state: string }>(env.DB, 'SELECT photo_id, match_state FROM placements WHERE id = ?', placementId);
+  if (!p || p.match_state === 'matched') return;
+  await run(env.DB, "UPDATE placements SET match_state = 'review' WHERE id = ?", placementId);
+  const open = await first(env.DB, "SELECT id FROM review_items WHERE placement_id = ? AND state != 'resolved'", placementId);
+  if (!open) {
+    await run(
+      env.DB,
+      'INSERT INTO review_items (photo_id, placement_id, reason, candidates) VALUES (?, ?, ?, ?)',
+      p.photo_id,
+      placementId,
+      reason,
+      JSON.stringify(candidates),
+    );
+  }
+}
+
+/** The spine as read by Claude, offered as a candidate when the databases have nothing. */
+export function readAsCandidate(p: { read_title: string | null; read_author: string | null; read_language: string | null; read_notes: string | null }): Candidate {
+  const series = /series: ([^;]+)/.exec(p.read_notes ?? '')?.[1] ?? null;
+  return {
+    title: p.read_title ?? '',
+    authors: p.read_author ? [p.read_author] : [],
+    language: p.read_language,
+    series,
+    source: 'claude',
+  };
+}
+
+async function matchPlacements(env: Env, placementIds: number[]): Promise<void> {
+  const newWorks: number[] = [];
+  const photoIds = new Set<number>();
+  for (const id of placementIds) {
+    const p = await first<{
+      id: number; photo_id: number; match_state: string; confidence: string;
+      read_title: string | null; read_author: string | null; read_language: string | null; read_notes: string | null;
+    }>(env.DB, 'SELECT * FROM placements WHERE id = ?', id);
+    if (!p || p.match_state !== 'pending') continue;
+    photoIds.add(p.photo_id);
+
+    const title = (p.read_title ?? '').trim();
+    if (!title) {
+      await sendToReview(env, id, p.read_notes ? `Spine unreadable (${p.read_notes})` : 'Spine unreadable', []);
+      continue;
+    }
+
+    const candidates = await findCandidates({ title, author: p.read_author, language: p.read_language });
+    const best = candidates[0];
+    const read = readAsCandidate(p);
+
+    if (p.confidence === 'high' && best && (best.score ?? 0) >= AUTO_ACCEPT_SCORE) {
+      // Keep the series Claude read from the spine if the database lacks it.
+      const w = await findOrCreateWork(env.DB, { ...best, series: best.series ?? read.series, language: p.read_language ?? best.language });
+      await linkPlacement(env.DB, id, w.id);
+      if (w.created) newWorks.push(w.id);
+    } else if (p.confidence === 'high' && !best) {
+      // Clearly legible but not in the databases (common for Spanish editions): trust the spine.
+      const w = await findOrCreateWork(env.DB, read);
+      await linkPlacement(env.DB, id, w.id);
+      if (w.created) newWorks.push(w.id);
+    } else {
+      const reason =
+        p.confidence === 'low'
+          ? `Hard to read${p.read_notes ? ` (${p.read_notes})` : ''}`
+          : !best
+            ? 'No matching book found'
+            : p.confidence === 'medium'
+              ? 'Not fully sure of the title'
+              : 'Best match is not a close fit';
+      await sendToReview(env, id, reason, [read, ...candidates].slice(0, 4));
+    }
+  }
+  for (let i = 0; i < newWorks.length; i += CLASSIFY_BATCH) {
+    await env.JOBS.send({ type: 'classify', workIds: newWorks.slice(i, i + CLASSIFY_BATCH) });
+  }
+  for (const pid of photoIds) await maybeFinishPhoto(env, pid);
+}
+
+// ---------------------------------------------------------------- classify
+
+async function classifyWorks(env: Env, workIds: number[]): Promise<void> {
+  if (workIds.length === 0) return;
+  const rows = await all<{
+    id: number; title: string; subtitle: string | null; authors: string; series: string | null;
+    language: string | null; subjects: string; publish_year: number | null; page_count: number | null;
+  }>(env.DB, `SELECT * FROM works WHERE classified = 0 AND id IN (${workIds.map(() => '?').join(',')})`, ...workIds);
+  if (rows.length === 0) return;
+
+  const input = rows.map((r) => ({
+    id: r.id,
+    title: r.title,
+    subtitle: r.subtitle,
+    authors: parseJson<string[]>(r.authors, []),
+    series: r.series,
+    language: r.language,
+    subjects: parseJson<string[]>(r.subjects, []).slice(0, 8),
+    year: r.publish_year,
+    pages: r.page_count,
+  }));
+  const prompt = classifyPrompt(input);
+  const result = await callClaude(env, {
+    purpose: 'classify',
+    schema: ClassifySchema,
+    system: prompt.system,
+    content: [{ type: 'text', text: prompt.text }],
+    effort: 'low',
+    maxTokens: 16000,
+  });
+
+  const valid = new Set(rows.map((r) => r.id));
+  const stmts = result.books
+    .filter((b) => valid.has(b.id))
+    .map((b) =>
+      env.DB.prepare(
+        `UPDATE works SET language = COALESCE(language, ?), genre = ?, fiction = ?, themes = ?, age_band = ?, age_reason = ?,
+           size_class = ?, series = COALESCE(series, NULLIF(?, '')), series_index = COALESCE(series_index, ?), classified = 1
+         WHERE id = ?`,
+      ).bind(
+        b.language || null,
+        b.genre,
+        b.fiction ? 1 : 0,
+        JSON.stringify(b.themes),
+        b.age_band,
+        b.age_reason,
+        b.size_class,
+        b.series,
+        b.series_index,
+        b.id,
+      ),
+    );
+  if (stmts.length) await env.DB.batch(stmts);
+}
+
+// ---------------------------------------------------------------- photo completion
+
+/**
+ * When every crop is read and every spine matched or queued for review, mark the photo ready and
+ * retire older placements on the shelves it covered that this photo did not see again.
+ */
+export async function maybeFinishPhoto(env: Env, photoId: number): Promise<void> {
+  const photo = await first<{ status: string }>(env.DB, 'SELECT status FROM photos WHERE id = ?', photoId);
+  if (!photo || photo.status !== 'reading') return;
+  const crops = await first<{ total: number; open: number; failed: number }>(
+    env.DB,
+    `SELECT COUNT(*) AS total, SUM(status IN ('planned','uploaded')) AS open, SUM(status = 'failed') AS failed
+       FROM photo_crops WHERE photo_id = ?`,
+    photoId,
+  );
+  if (!crops || crops.total === 0 || (crops.open ?? 0) > 0) return;
+  const pending = await first<{ n: number }>(env.DB, "SELECT COUNT(*) AS n FROM placements WHERE photo_id = ? AND match_state = 'pending'", photoId);
+  if ((pending?.n ?? 0) > 0) return;
+
+  const shelves = await all<{ shelf_id: number }>(
+    env.DB,
+    `SELECT DISTINCT s.id AS shelf_id FROM photo_crops c JOIN photos p ON p.id = c.photo_id
+       JOIN shelves s ON s.bookcase_id = p.bookcase_id AND s.idx = c.shelf_idx
+      WHERE c.photo_id = ? AND c.status = 'done'`,
+    photoId,
+  );
+  const shelfIds = shelves.map((s) => s.shelf_id);
+  if (shelfIds.length) {
+    // Older sightings on these shelves that weren't seen again are no longer current.
+    // (Books added by hand after this photo was taken are left alone.)
+    const inShelves = `shelf_id IN (${shelfIds.map(() => '?').join(',')})`;
+    const stale = `current = 1 AND (photo_id IS NULL OR photo_id != ?) AND ${inShelves}
+                   AND seen_at <= (SELECT created_at FROM photos WHERE id = ?)`;
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE review_items SET state = 'resolved', resolution = 'superseded by a newer photo', resolved_at = datetime('now')
+          WHERE state != 'resolved' AND placement_id IN (SELECT id FROM placements WHERE ${stale})`,
+      ).bind(photoId, ...shelfIds, photoId),
+      env.DB.prepare(`UPDATE placements SET current = 0, retired_by_photo = ? WHERE ${stale}`).bind(photoId, photoId, ...shelfIds, photoId),
+    ]);
+    await recomputePositions(env.DB, shelfIds);
+  }
+  const allFailed = crops.failed === crops.total;
+  const firstError = crops.failed
+    ? (await first<{ error: string | null }>(env.DB, "SELECT error FROM photo_crops WHERE photo_id = ? AND status = 'failed' LIMIT 1", photoId))?.error
+    : null;
+  await run(
+    env.DB,
+    "UPDATE photos SET status = ?, error = ?, updated_at = datetime('now') WHERE id = ? AND status = 'reading'",
+    allFailed ? 'failed' : 'ready',
+    allFailed
+      ? `Could not read this photo: ${firstError ?? 'unknown error'}`
+      : crops.failed
+        ? `${crops.failed} shelf section(s) could not be read: ${firstError ?? 'unknown error'}`
+        : null,
+    photoId,
+  );
+}

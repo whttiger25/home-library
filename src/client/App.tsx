@@ -1,0 +1,88 @@
+import { useCallback, useEffect, useState } from 'react';
+import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
+import { api, setUnauthorizedHandler } from './api';
+import { AddBook } from './pages/AddBook';
+import { BookDetail } from './pages/BookDetail';
+import { Bookcase } from './pages/Bookcase';
+import { Books } from './pages/Books';
+import { Library } from './pages/Library';
+import { Login } from './pages/Login';
+import { Review } from './pages/Review';
+import { Scan } from './pages/Scan';
+import { Settings } from './pages/Settings';
+
+export interface Me {
+  ai_configured: boolean;
+  model: string;
+  budget: { spent: number; alert: number; cap: number };
+}
+
+export function App() {
+  const [me, setMe] = useState<Me | null | 'loading'>('loading');
+  const [reviewCount, setReviewCount] = useState(0);
+
+  const refresh = useCallback(async () => {
+    try {
+      setMe(await api<Me>('/me'));
+      const r = await api<{ counts: { open?: number; deeper?: number } }>('/review');
+      setReviewCount((r.counts.open ?? 0) + (r.counts.deeper ?? 0));
+    } catch {
+      setMe(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => setMe(null));
+    refresh();
+    const t = setInterval(refresh, 30_000);
+    return () => clearInterval(t);
+  }, [refresh]);
+
+  if (me === 'loading') return <div className="center muted">Loading…</div>;
+  if (me === null) return <Login onDone={refresh} />;
+
+  const overAlert = me.budget.spent >= me.budget.alert;
+  return (
+    <BrowserRouter>
+      <div className="app">
+        {!me.ai_configured && (
+          <div className="banner warn">The Claude API key isn’t set yet, so scanning is off. See the README to add it.</div>
+        )}
+        {me.ai_configured && overAlert && (
+          <div className={`banner ${me.budget.spent >= me.budget.cap ? 'error' : 'warn'}`}>
+            AI spend this month: ${me.budget.spent.toFixed(2)} of ${me.budget.cap.toFixed(2)} cap.
+          </div>
+        )}
+        <main>
+          <Routes>
+            <Route path="/" element={<Library />} />
+            <Route path="/scan" element={<Scan />} />
+            <Route path="/review" element={<Review onChange={refresh} />} />
+            <Route path="/books" element={<Books />} />
+            <Route path="/books/add" element={<AddBook />} />
+            <Route path="/books/:id" element={<BookDetail />} />
+            <Route path="/bookcases/:id" element={<Bookcase />} />
+            <Route path="/settings" element={<Settings me={me} onChange={refresh} />} />
+          </Routes>
+        </main>
+        <nav className="tabs">
+          <NavLink to="/" end>
+            <span aria-hidden>🏠</span>Library
+          </NavLink>
+          <NavLink to="/scan">
+            <span aria-hidden>📷</span>Scan
+          </NavLink>
+          <NavLink to="/review">
+            <span aria-hidden>✔️</span>Review{reviewCount > 0 && <b className="badge">{reviewCount}</b>}
+          </NavLink>
+          <NavLink to="/books">
+            <span aria-hidden>📚</span>Books
+          </NavLink>
+          <NavLink to="/settings">
+            <span aria-hidden>⚙️</span>Settings
+          </NavLink>
+        </nav>
+      </div>
+    </BrowserRouter>
+  );
+}

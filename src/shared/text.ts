@@ -1,0 +1,92 @@
+// Text normalization and fuzzy matching, used to pick metadata matches and de-duplicate books.
+
+export function normalize(s: string | null | undefined): string {
+  return (s ?? '')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '') // strip accents: "Mónica" -> "monica"
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9ñ ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const LEADING_ARTICLES = /^(the|a|an|el|la|los|las|un|una|unos|unas) /;
+
+export function normalizeTitle(s: string | null | undefined): string {
+  return normalize(s).replace(LEADING_ARTICLES, '');
+}
+
+function bigrams(s: string): Map<string, number> {
+  const m = new Map<string, number>();
+  const t = ` ${s} `;
+  for (let i = 0; i < t.length - 1; i++) {
+    const g = t.slice(i, i + 2);
+    m.set(g, (m.get(g) ?? 0) + 1);
+  }
+  return m;
+}
+
+/** Sørensen–Dice similarity over character bigrams, 0..1. */
+export function similarity(a: string, b: string): number {
+  const na = normalizeTitle(a);
+  const nb = normalizeTitle(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  const A = bigrams(na);
+  const B = bigrams(nb);
+  let overlap = 0;
+  let total = 0;
+  for (const [g, c] of A) {
+    overlap += Math.min(c, B.get(g) ?? 0);
+    total += c;
+  }
+  for (const c of B.values()) total += c;
+  return (2 * overlap) / total;
+}
+
+/** Title similarity that tolerates a spine showing only the main title (no subtitle). */
+export function titleSimilarity(read: string, candidate: string): number {
+  const full = similarity(read, candidate);
+  const main = candidate.split(/[:(\-–—]/)[0];
+  return Math.max(full, main.trim() ? similarity(read, main) : 0);
+}
+
+/** Last-name based author similarity; 0.5 when either side is unknown. */
+export function authorSimilarity(read: string | null | undefined, authors: string[]): number {
+  const r = normalize(read);
+  if (!r || authors.length === 0) return 0.5;
+  let best = 0;
+  for (const a of authors) {
+    const na = normalize(a);
+    if (!na) continue;
+    const last = na.split(' ').pop()!;
+    if (r.includes(last) || na.includes(r)) best = Math.max(best, 1);
+    else best = Math.max(best, similarity(r, na));
+  }
+  return best;
+}
+
+export function workKey(title: string, authors: string[]): string {
+  const firstAuthorLast = normalize(authors[0] ?? '').split(' ').pop() ?? '';
+  return `${normalizeTitle(title)}|${firstAuthorLast}`;
+}
+
+export function cleanIsbn(s: string | null | undefined): string | null {
+  const d = (s ?? '').toUpperCase().replace(/[^0-9X]/g, '');
+  if (d.length === 13 && /^\d{13}$/.test(d)) return isValidIsbn13(d) ? d : null;
+  if (d.length === 10 && /^\d{9}[\dX]$/.test(d)) return isValidIsbn10(d) ? d : null;
+  return null;
+}
+
+function isValidIsbn13(d: string): boolean {
+  let sum = 0;
+  for (let i = 0; i < 12; i++) sum += Number(d[i]) * (i % 2 === 0 ? 1 : 3);
+  return (10 - (sum % 10)) % 10 === Number(d[12]);
+}
+
+function isValidIsbn10(d: string): boolean {
+  let sum = 0;
+  for (let i = 0; i < 10; i++) sum += (d[i] === 'X' ? 10 : Number(d[i])) * (10 - i);
+  return sum % 11 === 0;
+}

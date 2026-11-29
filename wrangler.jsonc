@@ -1,0 +1,40 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "home-library",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  // The React app is built into static assets; /api/* goes to the Worker first.
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "home-library",
+      // Replace with the id printed by: npx wrangler d1 create home-library
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "home-library-photos" }],
+
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "home-library-jobs" }],
+    "consumers": [{ "queue": "home-library-jobs", "max_batch_size": 1, "max_retries": 3, "max_concurrency": 4 }]
+  },
+
+  // Weekly backup of the catalog to R2 (Sundays 09:17 UTC).
+  "triggers": { "crons": ["17 9 * * 0"] },
+
+  "vars": {
+    "CLAUDE_MODEL": "claude-opus-5-5",
+    "MONTHLY_ALERT_USD": "5",
+    "MONTHLY_CAP_USD": "10"
+  }
+}

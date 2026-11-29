@@ -1,0 +1,132 @@
+# Home Library
+
+A phone-first web app that catalogs a home library from photos of the bookshelves. Take a photo, say what it shows ("Entire bookcase #1 in Hannah's room"), and the app reads every spine, looks the books up, and records exactly where each one sits — down to the shelf and position, highlighted on your photo.
+
+This is **Phase 1 (Catalog)** of the plan in the PRD. Phase 2 (search & locate) and Phase 3 (reorganize) come next.
+
+## What Phase 1 does
+
+- **Scan:** photograph a whole bookcase or a single shelf, describe it in plain words, confirm the room/bookcase/shelf chips, and upload. You can keep taking photos while earlier ones process.
+- **Read:** Claude finds the shelves, then reads each shelf at full resolution (the phone crops the original photo shelf by shelf so thin spines stay legible). Spanish books are read as printed and tagged as Spanish.
+- **Look up:** each spine is matched against Open Library, with Google Books as a fallback (searched in Spanish for Spanish titles). Confident matches are added automatically.
+- **Review:** anything uncertain goes to the review queue, one card at a time, showing the spine cut from your photo. Fix it with one tap, search, mark it "not a book", or send it to **Deeper look**, where you can work through a stack of pulled books by **cover photo, barcode photo, or ISBN**.
+- **Classify:** language, genre, themes, age band (board, picture, early reader, chapter, middle grade, YA, adult) and size.
+- **Catalog:** browse and filter by room, bookcase or language; book pages show the location with the spine highlighted on the photo (tap to zoom), plus optional fields (read status, rating, notes, tags, owner, loaned to, condition, value, wishlist). Export everything to CSV.
+- **Rescans:** photographing a bookcase again updates it. Books seen again keep their notes and ratings; books no longer seen drop off the shelf. Deleting a photo undoes what it changed.
+- **Costs:** every Claude call is logged with its cost. Settings shows spend this month, with an alert level and a hard cap ($5 / $10 by default).
+- **Backups:** a weekly scheduled job saves the whole catalog as JSON in R2 (last 8 kept). D1 Time Travel can also restore the database to any point in the last 7 days.
+
+## How it works
+
+```
+iPhone (PWA)                Cloudflare Worker (free tier)                 Outside services
+─────────────               ─────────────────────────────                 ────────────────
+photo → resize + crop  ──►  API + auth (Hono)  ──►  D1  (catalog)          Claude API (vision,
+shelf crops            ──►  R2 (photos, crops, backups)                     classification)
+                            Queue consumer: read → match → classify  ──►  Open Library /
+                                                                            Google Books
+```
+
+- All image decoding and cropping happens in the browser, so the Worker stays well inside the free plan's CPU limits.
+- In production Claude fetches each crop through a short-lived signed URL instead of the Worker re-encoding images.
+- The pipeline runs on Cloudflare Queues: one job per shelf section, then small batches of metadata lookups, then classification.
+
+Code map:
+
+| Path | What |
+| --- | --- |
+| `src/client/` | React app (pages, components, in-browser image work, background upload queue) |
+| `src/worker/index.ts` | API entry, auth, images, usage, queue + cron handlers |
+| `src/worker/routes/` | scan, library, review/lookup, books |
+| `src/worker/pipeline.ts` | background jobs: read spines, match, classify, finish photo |
+| `src/worker/prompts.ts` | every Claude prompt and its output schema |
+| `src/worker/claude.ts` | the one Claude client: budget check, streaming, structured output, usage logging |
+| `src/shared/` | geometry (crop planning, coordinate mapping), text matching, prices, types |
+| `migrations/` | D1 schema |
+
+## Deploy (one time)
+
+You need Node 20+ and your Cloudflare account. From the repo:
+
+```bash
+npm install
+npx wrangler login
+```
+
+Create the resources (all within the free tier):
+
+```bash
+npx wrangler d1 create home-library
+npx wrangler r2 bucket create home-library-photos
+npx wrangler queues create home-library-jobs
+```
+
+Copy the `database_id` printed by the first command into `wrangler.jsonc` (replace the `0000…` placeholder).
+
+Set the secrets. You'll be prompted for each value, so nothing ends up in code or chat:
+
+```bash
+npx wrangler secret put HOUSEHOLD_PASSWORD
+npx wrangler secret put SESSION_SECRET
+npx wrangler secret put ANTHROPIC_API_KEY
+```
+
+- `HOUSEHOLD_PASSWORD`: the shared password you'll type on each phone.
+- `SESSION_SECRET`: any long random string (e.g. the output of `openssl rand -base64 32`). It signs login cookies and image links.
+- `ANTHROPIC_API_KEY`: a new key just for this project, from the Anthropic Console. The app runs without it, but scanning stays off.
+- Optional: `GOOGLE_BOOKS_API_KEY`, a free key that avoids Google Books' anonymous rate limits.
+
+Then build, apply the database schema, and deploy:
+
+```bash
+npm run deploy
+```
+
+The app will be at `https://home-library.<your-subdomain>.workers.dev`. On the iPhone, open it in Safari → Share → **Add to Home Screen**.
+
+Later updates are just `npm run deploy`.
+
+## Using it
+
+1. **Scan** → Take photo → describe it → check the chips → **Upload and read**. Tips: stand back to fit the whole bookcase, hold the phone level, avoid lamps reflecting on glossy spines. If a shelf comes out badly, rescan just that shelf ("Bookcase #1 Hannah's room, shelf 3").
+2. **Review** → work through the "Unsure" cards. For thin picture books with blank spines, tap **Deeper look later**, then pull them all off the shelf and use the Deeper look tab to identify each one by cover or barcode; they're listed in shelf order.
+3. **Books** → search, filter, open a book to see where it is.
+
+## Local development
+
+```bash
+cp .dev.vars.example .dev.vars        # set a local password and session secret
+npm run db:migrate:local
+npm run dev                           # http://localhost:5173 (Worker, D1, R2 and Queues all run locally)
+```
+
+### Tests
+
+```bash
+npm test                              # unit tests (geometry, matching, ISBNs, costs, auth)
+npm run typecheck
+```
+
+End-to-end test of the whole scan → review → catalog flow, without spending anything, using a stand-in for the Claude API:
+
+```bash
+node test/e2e/mock-claude.mjs &       # fake Claude on :4010
+# in .dev.vars: ANTHROPIC_API_KEY=anything and ANTHROPIC_BASE_URL=http://127.0.0.1:4010
+npm run dev &
+BASE=http://localhost:5173 PASSWORD=<your local password> node test/e2e/api-flow.mjs path/to/any-photo.jpg
+```
+
+## Settings worth knowing
+
+| Setting | Where | Default |
+| --- | --- | --- |
+| Claude model | `CLAUDE_MODEL` in `wrangler.jsonc` | `claude-opus-5-5` |
+| Monthly alert / hard cap | Settings screen (or `MONTHLY_ALERT_USD` / `MONTHLY_CAP_USD`) | $5 / $10 |
+| Backup schedule | `triggers.crons` in `wrangler.jsonc` | Sundays 09:17 UTC |
+| Prices used for cost tracking | `src/shared/cost.ts` | Anthropic list prices |
+
+## Known limits in Phase 1
+
+- Search is plain text matching; typo-tolerant search, series browsing and natural-language "Ask" arrive in Phase 2.
+- Rescans update locations, but the "what moved / what's missing" summary screen is Phase 2.
+- Reorganization suggestions and the outgrown/give-away view are Phase 3. Bookcase "rules" can already be written down on the bookcase edit screen.

@@ -1,0 +1,168 @@
+// Review queue: one uncertain spine at a time, with one-tap fixes and a "deeper look" pile for fallbacks.
+import { useEffect, useState } from 'react';
+import type { Rect } from '../../shared/geometry';
+import type { Candidate } from '../../shared/types';
+import { LANGUAGES } from '../../shared/types';
+import { api } from '../api';
+import { CandidateList, FallbackPanel } from '../components/Lookup';
+import { SpineCrop } from '../components/Photo';
+
+interface Item {
+  id: number;
+  reason: string;
+  candidates: Candidate[];
+  state: string;
+  bbox: Rect | null;
+  read_title: string | null;
+  read_author: string | null;
+  spine_text: string | null;
+  read_language: string | null;
+  confidence: string;
+  photo_id: number | null;
+  photo_w: number | null;
+  photo_h: number | null;
+  shelf: number;
+  bookcase: string;
+  room: string;
+}
+
+export function Review({ onChange }: { onChange: () => void }) {
+  const [tab, setTab] = useState<'open' | 'deeper'>('open');
+  const [items, setItems] = useState<Item[] | null>(null);
+  const [counts, setCounts] = useState<{ open?: number; deeper?: number }>({});
+  const [index, setIndex] = useState(0);
+  const [extra, setExtra] = useState<{ candidates: Candidate[]; note?: string } | null>(null);
+  const [showFallback, setShowFallback] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function load(keepIndex = true) {
+    const r = await api<{ items: Item[]; counts: { open?: number; deeper?: number } }>(`/review?state=${tab}`);
+    setItems(r.items);
+    setCounts(r.counts);
+    if (!keepIndex) setIndex(0);
+    else setIndex((i) => Math.min(i, Math.max(0, r.items.length - 1)));
+  }
+
+  useEffect(() => {
+    setItems(null);
+    load(false);
+  }, [tab]);
+
+  const item = items?.[index];
+
+  useEffect(() => {
+    setExtra(null);
+    setShowFallback(tab === 'deeper');
+    setError(null);
+  }, [item?.id, tab]);
+
+  async function act(body: unknown) {
+    if (!item) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/review/${item.id}/resolve`, { method: 'POST', json: body });
+      await load();
+      onChange();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="stack">
+      <header className="page-head">
+        <h1>Review</h1>
+      </header>
+      <div className="segmented">
+        <button className={tab === 'open' ? 'active' : ''} onClick={() => setTab('open')}>
+          Unsure ({counts.open ?? 0})
+        </button>
+        <button className={tab === 'deeper' ? 'active' : ''} onClick={() => setTab('deeper')}>
+          Deeper look ({counts.deeper ?? 0})
+        </button>
+      </div>
+      {tab === 'deeper' && (
+        <p className="muted small">Pull these books off the shelf and identify each one by cover photo, barcode or ISBN. They’re in shelf order.</p>
+      )}
+
+      {!items && <p className="muted">Loading…</p>}
+      {items && items.length === 0 && <div className="card">Nothing to review here. 🎉</div>}
+
+      {item && (
+        <section className="card stack">
+          <div className="row between small muted">
+            <span>
+              {item.room} › {item.bookcase} › shelf {item.shelf}
+            </span>
+            <span>
+              {index + 1} of {items!.length}
+            </span>
+          </div>
+          <div className="row top">
+            {item.photo_id && item.bbox && item.photo_w && item.photo_h && (
+              <SpineCrop photoId={item.photo_id} width={item.photo_w} height={item.photo_h} box={item.bbox} />
+            )}
+            <div className="stack grow">
+              <p>
+                <strong>{item.reason}</strong>
+              </p>
+              {item.read_title && (
+                <p>
+                  Read as: “{item.read_title}”{item.read_author ? ` by ${item.read_author}` : ''}
+                  {item.read_language ? ` (${LANGUAGES[item.read_language] ?? item.read_language})` : ''}
+                </p>
+              )}
+              {item.spine_text && item.spine_text !== item.read_title && <p className="muted small">Spine text: {item.spine_text}</p>}
+            </div>
+          </div>
+
+          <CandidateList
+            busy={busy}
+            candidates={extra?.candidates ?? item.candidates.filter((c) => c.title)}
+            onPick={(c) => act({ action: 'accept', candidate: c })}
+          />
+          {extra?.note && <p className="muted small">{extra.note}</p>}
+
+          {showFallback ? (
+            <FallbackPanel
+              key={item.id}
+              initialTitle={item.read_title ?? ''}
+              initialAuthor={item.read_author ?? ''}
+              onCandidates={(candidates, note) => setExtra({ candidates, note })}
+            />
+          ) : (
+            <button onClick={() => setShowFallback(true)}>Search or fix it myself</button>
+          )}
+
+          <div className="row wrap">
+            <button disabled={busy} onClick={() => act({ action: 'not_book' })}>
+              Not a book
+            </button>
+            {tab === 'open' ? (
+              <button disabled={busy} onClick={() => act({ action: 'deeper' })}>
+                Deeper look later
+              </button>
+            ) : (
+              <button disabled={busy} onClick={() => act({ action: 'reopen' })}>
+                Back to unsure
+              </button>
+            )}
+          </div>
+          <div className="row between">
+            <button disabled={index === 0} onClick={() => setIndex(index - 1)}>
+              ‹ Previous
+            </button>
+            <button disabled={index >= items!.length - 1} onClick={() => setIndex(index + 1)}>
+              Skip ›
+            </button>
+          </div>
+          {error && <p className="error">{error}</p>}
+        </section>
+      )}
+    </div>
+  );
+}

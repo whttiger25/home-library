@@ -1,0 +1,277 @@
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import type { PhotoProgress } from '../../shared/types';
+import { ApiError, api } from '../api';
+import { dismissJob, resumeScan, startScan, useLocalJobs, type ScanTarget } from '../scanQueue';
+import { useLibrary } from './Library';
+
+type Parsed = ScanTarget & { understood: boolean; question: string };
+
+export function Scan() {
+  const { data: lib, reload } = useLibrary();
+  const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<string | null>(null);
+  const [description, setDescription] = useState('');
+  const [target, setTarget] = useState<Parsed | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  function pick(f: File | undefined) {
+    if (!f) return;
+    setFile(f);
+    setPreview(URL.createObjectURL(f));
+    setTarget(null);
+    setError(null);
+  }
+
+  async function understand() {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api<{
+        room_id: number | null; room_name: string; bookcase_id: number | null; bookcase_name: string;
+        whole_bookcase: boolean; shelves: number[]; understood: boolean; question: string;
+      }>('/scan/parse', { method: 'POST', json: { description } });
+      setTarget({
+        room_id: r.room_id,
+        room_name: r.room_name,
+        bookcase_id: r.bookcase_id,
+        bookcase_name: r.bookcase_name,
+        whole: r.whole_bookcase || r.shelves.length === 0,
+        shelves: r.shelves,
+        description,
+        understood: r.understood,
+        question: r.question,
+      });
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function go() {
+    if (!file || !target) return;
+    startScan(file, target);
+    setFile(null);
+    setPreview(null);
+    setTarget(null);
+    setDescription('');
+    setTimeout(reload, 4000);
+  }
+
+  const rooms = lib?.rooms ?? [];
+  const room = rooms.find((r) => r.id === target?.room_id);
+
+  return (
+    <div className="stack">
+      <header className="page-head">
+        <h1>Scan</h1>
+      </header>
+
+      <section className="card stack">
+        {!file ? (
+          <>
+            <p className="muted">Photograph a whole bookcase or one shelf. Stand back far enough to fit it all, hold the phone level, and avoid glare.</p>
+            <div className="row wrap">
+              <label className="button primary big">
+                Take photo
+                <input type="file" accept="image/*" capture="environment" hidden onChange={(e) => pick(e.target.files?.[0])} />
+              </label>
+              <label className="button">
+                Choose from library
+                <input type="file" accept="image/*" hidden onChange={(e) => pick(e.target.files?.[0])} />
+              </label>
+            </div>
+          </>
+        ) : (
+          <>
+            {preview && <img className="preview" src={preview} alt="Selected photo" />}
+            <label className="stack">
+              <span>What does this photo show?</span>
+              <textarea
+                rows={2}
+                placeholder="e.g. Entire bookcase #1 in Hannah’s room — or — Bookcase #1 Hannah’s room, shelf 2"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+              />
+            </label>
+            {!target && (
+              <div className="row">
+                <button className="primary" disabled={!description.trim() || busy} onClick={understand}>
+                  {busy ? 'Reading description…' : 'Next'}
+                </button>
+                <button
+                  onClick={() => {
+                    setFile(null);
+                    setPreview(null);
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </>
+        )}
+
+        {target && (
+          <div className="stack confirm">
+            {!target.understood && target.question && <p className="warn-text">{target.question}</p>}
+            <p className="muted small">Check where this photo is from:</p>
+            <label className="stack">
+              <span className="small">Room</span>
+              <div className="row">
+                <select
+                  value={target.room_id ?? 'new'}
+                  onChange={(e) => {
+                    const id = e.target.value === 'new' ? null : Number(e.target.value);
+                    setTarget({ ...target, room_id: id, room_name: rooms.find((r) => r.id === id)?.name ?? target.room_name, bookcase_id: null });
+                  }}
+                >
+                  {rooms.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
+                  <option value="new">New room…</option>
+                </select>
+                {target.room_id === null && <input value={target.room_name} onChange={(e) => setTarget({ ...target, room_name: e.target.value })} />}
+              </div>
+            </label>
+            <label className="stack">
+              <span className="small">Bookcase</span>
+              <div className="row">
+                <select
+                  value={target.bookcase_id ?? 'new'}
+                  onChange={(e) => {
+                    const id = e.target.value === 'new' ? null : Number(e.target.value);
+                    setTarget({ ...target, bookcase_id: id, bookcase_name: room?.bookcases.find((b) => b.id === id)?.name ?? target.bookcase_name });
+                  }}
+                >
+                  {(room?.bookcases ?? []).map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                  <option value="new">New bookcase…</option>
+                </select>
+                {target.bookcase_id === null && <input value={target.bookcase_name} onChange={(e) => setTarget({ ...target, bookcase_name: e.target.value })} />}
+              </div>
+            </label>
+            <div className="row wrap">
+              <label className="row">
+                <input type="radio" checked={target.whole} onChange={() => setTarget({ ...target, whole: true, shelves: [] })} /> Whole bookcase
+              </label>
+              <label className="row">
+                <input type="radio" checked={!target.whole} onChange={() => setTarget({ ...target, whole: false, shelves: target.shelves.length ? target.shelves : [1] })} /> Shelf
+                <input
+                  className="narrow"
+                  inputMode="numeric"
+                  disabled={target.whole}
+                  value={target.shelves.join(', ')}
+                  onChange={(e) =>
+                    setTarget({ ...target, shelves: e.target.value.split(/[^0-9]+/).filter(Boolean).map(Number).filter((n) => n >= 1) })
+                  }
+                />
+                <span className="muted small">(1 = top)</span>
+              </label>
+            </div>
+            <div className="row">
+              <button className="primary" disabled={!target.room_name.trim() || !target.bookcase_name.trim() || (!target.whole && target.shelves.length === 0)} onClick={go}>
+                Upload and read
+              </button>
+              <button onClick={() => setTarget(null)}>Back</button>
+            </div>
+          </div>
+        )}
+        {error && <p className="error">{error}</p>}
+      </section>
+
+      <Progress />
+    </div>
+  );
+}
+
+function stageText(p: PhotoProgress): string {
+  if (p.status === 'failed') return p.error ?? 'Failed';
+  if (p.status === 'uploaded') return 'Upload interrupted before the shelves were found';
+  if (p.status === 'layout_done') return `Upload interrupted (${p.crops_uploaded} of ${p.crops_total} shelf sections sent)`;
+  if (p.status === 'reading') {
+    if (p.crops_done < p.crops_total) return `Reading spines: ${p.crops_done} of ${p.crops_total} sections done, ${p.spines} spines so far`;
+    return `Looking up books: ${p.matched + p.review} of ${p.spines} done`;
+  }
+  return `${p.matched} books added${p.review ? `, ${p.review} to review` : ''}${p.error ? ` (${p.error})` : ''}`;
+}
+
+function Progress() {
+  const local = useLocalJobs();
+  const [photos, setPhotos] = useState<PhotoProgress[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    const load = () => api<{ photos: PhotoProgress[] }>('/photos?limit=15').then((r) => alive && setPhotos(r.photos));
+    load();
+    const t = setInterval(load, 4000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, []);
+
+  const activeLocal = local.filter((j) => j.stage !== 'handed_off' || !photos.some((p) => p.id === j.photoId));
+  const handedOff = new Set(local.filter((j) => j.stage !== 'error').map((j) => j.photoId));
+
+  return (
+    <section className="stack">
+      {(activeLocal.length > 0 || photos.length > 0) && <h2>Recent photos</h2>}
+      {activeLocal.map((j) => (
+        <div key={j.localId} className="card row">
+          {j.previewUrl && <img className="thumb" src={j.previewUrl} alt="" />}
+          <div className="grow">
+            <strong>{j.label}</strong>
+            <div className={j.stage === 'error' ? 'error small' : 'muted small'}>{j.stage === 'error' ? j.error : j.detail}</div>
+            {j.qualityNote && <div className="warn-text small">Photo note: {j.qualityNote}</div>}
+          </div>
+          {j.stage === 'error' && <button onClick={() => dismissJob(j.localId)}>Dismiss</button>}
+        </div>
+      ))}
+      {photos.map((p) => {
+        const busy = p.status === 'reading' || (handedOff.has(p.id) && p.status !== 'ready' && p.status !== 'failed');
+        const interrupted = (p.status === 'uploaded' || p.status === 'layout_done') && !handedOff.has(p.id);
+        return (
+          <div key={p.id} className="card row">
+            <div className="grow">
+              <strong>
+                {p.room} › {p.bookcase}
+              </strong>
+              <div className={p.status === 'failed' ? 'error small' : 'muted small'}>
+                {busy && <span className="spinner" />} {stageText(p)}
+              </div>
+            </div>
+            {interrupted && <button onClick={() => resumeScan(p.id, `${p.room} › ${p.bookcase}`)}>Resume</button>}
+            {p.status === 'failed' && (
+              <button
+                onClick={async () => {
+                  const r = await api<{ next: string }>(`/photos/${p.id}/retry`, { method: 'POST' });
+                  if (r.next === 'layout') resumeScan(p.id, `${p.room} › ${p.bookcase}`);
+                }}
+              >
+                Retry
+              </button>
+            )}
+            {p.status === 'ready' && p.review > 0 && (
+              <Link className="button" to="/review">
+                Review
+              </Link>
+            )}
+            {p.status === 'ready' && p.review === 0 && (
+              <Link className="button" to={`/bookcases/${p.bookcase_id}`}>
+                View
+              </Link>
+            )}
+          </div>
+        );
+      })}
+    </section>
+  );
+}

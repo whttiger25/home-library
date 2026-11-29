@@ -1,0 +1,95 @@
+// Types and constants shared by the Worker API and the browser app.
+
+export const AGE_BANDS = [
+  { id: 'board', label: 'Board book (0–3)', min: 0, max: 3 },
+  { id: 'picture', label: 'Picture book (3–7)', min: 3, max: 7 },
+  { id: 'early_reader', label: 'Early reader (5–8)', min: 5, max: 8 },
+  { id: 'chapter', label: 'Chapter book (7–10)', min: 7, max: 10 },
+  { id: 'middle_grade', label: 'Middle grade (8–12)', min: 8, max: 12 },
+  { id: 'ya', label: 'Young adult (12+)', min: 12, max: 18 },
+  { id: 'adult', label: 'Adult', min: 18, max: 99 },
+] as const;
+export type AgeBand = (typeof AGE_BANDS)[number]['id'];
+export const AGE_BAND_IDS = AGE_BANDS.map((b) => b.id) as [AgeBand, ...AgeBand[]];
+
+export const SIZE_CLASSES = ['board', 'picture', 'standard', 'oversized'] as const;
+export type SizeClass = (typeof SIZE_CLASSES)[number];
+
+export const LANGUAGES: Record<string, string> = {
+  en: 'English',
+  es: 'Spanish',
+  fr: 'French',
+  de: 'German',
+  it: 'Italian',
+  pt: 'Portuguese',
+  ca: 'Catalan',
+};
+
+export type Confidence = 'high' | 'medium' | 'low';
+
+export interface Candidate {
+  title: string;
+  subtitle?: string | null;
+  authors: string[];
+  isbn?: string | null;
+  cover_url?: string | null;
+  publish_year?: number | null;
+  language?: string | null;
+  subjects?: string[];
+  series?: string | null;
+  page_count?: number | null;
+  ol_key?: string | null;
+  gb_id?: string | null;
+  source: 'openlibrary' | 'googlebooks' | 'claude' | 'manual';
+  score?: number;
+}
+
+export interface Location {
+  room_id: number;
+  room: string;
+  bookcase_id: number;
+  bookcase: string;
+  shelf_id: number;
+  shelf: number;
+  position: number | null;
+  photo_id: number | null;
+  bbox: { x: number; y: number; w: number; h: number } | null;
+  seen_at: string;
+}
+
+export interface BookSummary {
+  copy_id: number;
+  work_id: number;
+  title: string;
+  authors: string[];
+  series: string | null;
+  series_index: number | null;
+  language: string | null;
+  age_band: AgeBand | null;
+  genre: string | null;
+  cover_url: string | null;
+  status: string;
+  location: Location | null;
+}
+
+export type PhotoStatus = 'uploaded' | 'layout_done' | 'reading' | 'ready' | 'failed';
+
+export interface PhotoProgress {
+  id: number;
+  bookcase_id: number;
+  bookcase: string;
+  room: string;
+  description: string | null;
+  status: PhotoStatus;
+  error: string | null;
+  width: number;
+  height: number;
+  created_at: string;
+  crops_total: number;
+  crops_uploaded: number;
+  crops_done: number;
+  spines: number;
+  matched: number;
+  review: number;
+  pending: number;
+}
