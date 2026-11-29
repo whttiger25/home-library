@@ -40,6 +40,33 @@ scan.post('/scan/parse', async (c) => {
   });
 });
 
+/**
+ * Insert a photo with an id that has never been used before. SQLite would otherwise hand a
+ * deleted newest photo's id to the next one, and its stored images live under that id.
+ */
+async function insertPhoto(db: D1Database, bookcaseId: number, scope: string, description: string | null, width: number, height: number): Promise<number> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const row = await first<{ next: number }>(
+      db,
+      "SELECT MAX(COALESCE((SELECT MAX(id) FROM photos), 0), COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'last_photo_id'), 0)) + 1 AS next",
+    );
+    const id = row!.next;
+    try {
+      await db.batch([
+        db
+          .prepare("INSERT INTO photos (id, bookcase_id, scope, description, key_work, width, height, status) VALUES (?, ?, ?, ?, '', ?, ?, 'uploaded')")
+          .bind(id, bookcaseId, scope, description, width, height),
+        db.prepare("INSERT INTO settings (key, value) VALUES ('last_photo_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(String(id)),
+      ]);
+      return id;
+    } catch (e) {
+      // Another upload took this id at the same moment: try the next one.
+      if (attempt === 4) throw e;
+    }
+  }
+  throw new Error('could not allocate a photo id');
+}
+
 async function resolveBookcase(db: D1Database, f: Record<string, string>): Promise<number> {
   let roomId = Number(f.room_id) || null;
   if (!roomId) {
@@ -77,15 +104,7 @@ scan.post('/photos', async (c) => {
   const shelves = parseJson<number[]>(fields.shelves, []).filter((n) => Number.isInteger(n) && n >= 1);
   const scope = fields.whole === 'true' || shelves.length === 0 ? 'all' : shelves;
 
-  const id = await insertId(
-    c.env.DB,
-    "INSERT INTO photos (bookcase_id, scope, description, key_work, width, height, status) VALUES (?, ?, ?, '', ?, ?, 'uploaded')",
-    bookcaseId,
-    JSON.stringify(scope),
-    fields.description ?? null,
-    width,
-    height,
-  );
+  const id = await insertPhoto(c.env.DB, bookcaseId, JSON.stringify(scope), fields.description ?? null, width, height);
   const keyWork = `photos/${id}/work.jpg`;
   await c.env.PHOTOS.put(keyWork, work.stream(), { httpMetadata: { contentType: 'image/jpeg' } });
   let keyOriginal: string | null = null;

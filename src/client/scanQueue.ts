@@ -44,6 +44,12 @@ export function useLocalJobs(): LocalJob[] {
   );
 }
 
+/** Drop any in-progress card for a photo that has been deleted. */
+export function forgetPhoto(photoId: number) {
+  jobs = jobs.filter((j) => j.photoId !== photoId);
+  emit();
+}
+
 export function dismissJob(localId: string) {
   jobs = jobs.filter((j) => j.localId !== localId);
   emit();

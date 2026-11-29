@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import type { Rect } from '../../shared/geometry';
 import { api } from '../api';
+import { reloadCatalog } from '../catalog';
+import { forgetPhoto } from '../scanQueue';
 import { PhotoHighlight } from '../components/Photo';
 
 interface Data {
@@ -174,6 +176,8 @@ export function Bookcase() {
                 onClick={async () => {
                   if (!confirm('Delete this photo and the books it added?')) return;
                   await api(`/photos/${p.id}`, { method: 'DELETE' });
+                  forgetPhoto(p.id);
+                  reloadCatalog();
                   load();
                 }}
               >

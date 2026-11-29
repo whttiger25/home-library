@@ -94,11 +94,13 @@ app.get('/me', async (c) => {
 app.get('/img/:key{.+}', async (c) => {
   const key = decodeURIComponent(c.req.param('key'));
   if (!key.startsWith('photos/')) return c.text('not found', 404);
-  const obj = await c.env.PHOTOS.get(key);
+  // The phone may keep a copy, but must check it's still current (ETag) before using it, so a
+  // replaced image is never shown stale. Unchanged images cost only a tiny "304 Not Modified".
+  const obj = await c.env.PHOTOS.get(key, { onlyIf: c.req.raw.headers });
   if (!obj) return c.text('not found', 404);
-  return new Response(obj.body, {
-    headers: { 'Content-Type': obj.httpMetadata?.contentType ?? 'image/jpeg', 'Cache-Control': 'private, max-age=604800, immutable' },
-  });
+  const headers = { ETag: obj.httpEtag, 'Cache-Control': 'private, no-cache' };
+  if (!('body' in obj)) return new Response(null, { status: 304, headers });
+  return new Response(obj.body, { headers: { ...headers, 'Content-Type': obj.httpMetadata?.contentType ?? 'image/jpeg' } });
 });
 
 app.get('/usage', async (c) => {

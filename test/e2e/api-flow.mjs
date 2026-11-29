@@ -249,4 +249,17 @@ console.log('phase 2: book page');
 const det = await call(`/books/${signed.copy_id}`);
 check(det.crop && det.crop.px_w > 0 && det.photo.created_at, 'book page has the full-resolution crop and photo date');
 
+console.log('photo ids are never reused; images revalidate');
+const newest = p2d.id;
+const imgRes = await fetch(`${BASE}/api/img/photos/${newest}/work.jpg`, { headers: { cookie } });
+const etag = imgRes.headers.get('etag');
+check(imgRes.status === 200 && etag && /no-cache/.test(imgRes.headers.get('cache-control')), 'image served with an ETag and must be revalidated');
+const again304 = await fetch(`${BASE}/api/img/photos/${newest}/work.jpg`, { headers: { cookie, 'If-None-Match': etag } });
+check(again304.status === 304, 'unchanged image answers 304 Not Modified');
+await call(`/photos/${newest}`, { method: 'DELETE' });
+const p2e = await scanPhoto('Bookcase #2 Living room, shelf 1');
+check(p2e.id > newest, `new photo got a fresh id (${p2e.id}), not the deleted newest one (${newest})`);
+const fresh = await fetch(`${BASE}/api/img/photos/${newest}/work.jpg`, { headers: { cookie } });
+check(fresh.status === 404, 'the deleted photo\'s image is gone');
+
 console.log('\nALL CHECKS PASSED');
