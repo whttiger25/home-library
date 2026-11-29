@@ -93,6 +93,8 @@ export interface PhotoProgress {
   review: number;
   pending: number;
   replaced: number; // > 0 when this photo was a rescan
+  part: 'whole' | 'left' | 'right';
+  duplicates: number; // books also in the other half's photo, counted once
 }
 
 /** One copy as the Phase 2 catalog endpoint returns it (searched and filtered on the phone). */

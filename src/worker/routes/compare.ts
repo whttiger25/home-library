@@ -87,7 +87,7 @@ compare.get('/comparisons/:id', async (c) => {
     `SELECT s.idx AS shelf, p.bbox, w.title
        FROM placements p JOIN shelves s ON s.id = p.shelf_id
        LEFT JOIN copies c ON c.id = p.copy_id LEFT JOIN works w ON w.id = c.work_id
-      WHERE p.photo_id = ? AND p.crop_id IS NOT NULL AND p.match_state != 'not_book' AND p.bbox IS NOT NULL`,
+      WHERE p.photo_id = ? AND p.crop_id IS NOT NULL AND p.match_state NOT IN ('not_book', 'duplicate') AND p.bbox IS NOT NULL`,
     cmp.photo_id,
   );
   const refs: Reference[] = refRows.map((r) => ({ shelf: r.shelf, bbox: JSON.parse(r.bbox), title: r.title }));

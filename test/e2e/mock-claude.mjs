@@ -25,6 +25,7 @@ function reply(body) {
     return {
       room_id: r?.id ?? null, room_name: room, bookcase_id: b?.id ?? null, bookcase_name: `Bookcase #${caseNo}`,
       whole_bookcase: !shelf, shelves: shelf ? [Number(shelf[1])] : [], understood: true, question: '',
+      part: /left/i.test(desc) ? 'left' : /right/i.test(desc) ? 'right' : 'whole',
     };
   }
   if (system.includes('analyze photos of bookcases')) {
@@ -39,6 +40,11 @@ function reply(body) {
   if (system.includes('read book spines')) {
     const w = W / 6;
     const spine = (i, o) => ({ x: i * w + 5, y: 0.05 * H, w: w - 10, h: 0.9 * H, is_book: true, series: '', language: 'en', notes: '', ...o });
+    // Split-shelf tests: crops 1777 px wide are a left part, 1778 px a right part; they share two books.
+    if (W === 1777 || W === 1778) {
+      const titles = W === 1777 ? ['Matilda', 'The BFG', 'The Twits', 'Wonder', 'Holes'] : ['Wonder', 'Holes', 'Coraline', 'Stig of the Dump'];
+      return { spines: titles.map((t, i) => spine(i, { spine_text: t.toUpperCase(), title: t, author: '', confidence: 'high' })) };
+    }
     // Each model reads a little differently, so comparisons have something to show:
     // Haiku misreads Matilda (confidently) and misses Spot; Sonnet is unsure about Spot.
     const haiku = body.model === 'claude-haiku-5-5';

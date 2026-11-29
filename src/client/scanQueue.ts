@@ -11,8 +11,12 @@ export interface ScanTarget {
   bookcase_name: string;
   whole: boolean;
   shelves: number[];
+  /** A wide shelf or bookcase photographed in two parts. */
+  part: 'whole' | 'left' | 'right';
   description: string;
 }
+
+export const partLabel = (part: string | undefined) => (part === 'left' ? 'left part' : part === 'right' ? 'right part' : '');
 
 export interface LocalJob {
   localId: string;
@@ -84,7 +88,7 @@ async function cropAndUpload(localId: string, photoId: number, bmp: ImageBitmap,
 /** Start processing a newly taken photo. Returns immediately. */
 export function startScan(file: File, target: ScanTarget) {
   const localId = crypto.randomUUID();
-  const label = `${target.room_name} › ${target.bookcase_name}${target.whole ? '' : ` › shelf ${target.shelves.join(', ')}`}`;
+  const label = `${target.room_name} › ${target.bookcase_name}${target.whole ? '' : ` › shelf ${target.shelves.join(', ')}`}${target.part !== 'whole' ? ` (${partLabel(target.part)})` : ''}`;
   jobs = [{ localId, label, stage: 'preparing', detail: 'Preparing photo…', previewUrl: URL.createObjectURL(file) }, ...jobs];
   emit();
 
@@ -105,6 +109,7 @@ export function startScan(file: File, target: ScanTarget) {
       form.set('bookcase_name', target.bookcase_name);
       form.set('whole', String(target.whole));
       form.set('shelves', JSON.stringify(target.shelves));
+      form.set('part', target.part);
       form.set('description', target.description);
       const { id } = await api<{ id: number }>('/photos', { method: 'POST', body: form });
       update(localId, { photoId: id });

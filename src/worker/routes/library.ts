@@ -134,9 +134,9 @@ library.get('/bookcases/:id', async (c) => {
       ORDER BY s.idx, p.position`,
     id,
   );
-  const photos = await all<{ id: number; width: number; height: number; status: string; scope: string; created_at: string }>(
+  const photos = await all<{ id: number; width: number; height: number; status: string; scope: string; part: string; created_at: string }>(
     db,
-    'SELECT id, width, height, status, scope, created_at FROM photos WHERE bookcase_id = ? ORDER BY id DESC LIMIT 20',
+    'SELECT id, width, height, status, scope, part, created_at FROM photos WHERE bookcase_id = ? ORDER BY id DESC LIMIT 20',
     id,
   );
   return c.json({

@@ -742,3 +742,15 @@ button.full {
   border-bottom: 1px solid var(--line);
   padding-bottom: 10px;
 }
+
+.photo-row {
+  display: grid;
+  gap: 6px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.photo-row .button,
+.photo-row button {
+  min-height: 36px;
+  padding: 6px 10px;
+}

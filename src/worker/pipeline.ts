@@ -1,5 +1,6 @@
 // Background jobs: read a shelf crop -> match each spine to book data -> classify new books.
 import { cropBoxToPhoto, ownsBox } from '../shared/geometry';
+import { findOverlap, otherHalf, type Part } from '../shared/overlap';
 import type { Candidate } from '../shared/types';
 import { findOrCreateWork, linkPlacement, recomputePositions } from './books';
 import { AiNotConfiguredError, BudgetExceededError, callClaude, callClaudeDetailed, imageBlock } from './claude';
@@ -103,7 +104,7 @@ async function readCrop(env: Env, cropId: number, baseUrl: string): Promise<void
     own_x0: number; own_x1: number; px_w: number; px_h: number; key: string; status: string;
   }>(env.DB, 'SELECT * FROM photo_crops WHERE id = ?', cropId);
   if (!crop || crop.status === 'done') return;
-  const photo = await first<{ id: number; bookcase_id: number }>(env.DB, 'SELECT id, bookcase_id FROM photos WHERE id = ?', crop.photo_id);
+  const photo = await first<{ id: number; bookcase_id: number; part: Part }>(env.DB, 'SELECT id, bookcase_id, part FROM photos WHERE id = ?', crop.photo_id);
   if (!photo) return;
 
   const prompt = readShelfPrompt(crop.px_w, crop.px_h);
@@ -129,11 +130,12 @@ async function readCrop(env: Env, cropId: number, baseUrl: string): Promise<void
     if (!ownsBox(box, crop)) continue; // its neighbour crop counts this spine
     const id = await insertId(
       env.DB,
-      `INSERT INTO placements (shelf_id, photo_id, crop_id, bbox, confidence, spine_text, read_title, read_author, read_language, read_notes, match_state, current)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+      `INSERT INTO placements (shelf_id, photo_id, crop_id, part, bbox, confidence, spine_text, read_title, read_author, read_language, read_notes, match_state, current)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
       shelf.id,
       photo.id,
       cropId,
+      photo.part,
       JSON.stringify(box),
       s.confidence,
       s.spine_text,
@@ -147,11 +149,78 @@ async function readCrop(env: Env, cropId: number, baseUrl: string): Promise<void
   }
 
   await run(env.DB, "UPDATE photo_crops SET status = 'done', error = NULL WHERE id = ?", cropId);
+  // A left/right part photo: drop books that are also in the other part's photo, before matching.
+  if (photo.part !== 'whole' && ids.length) {
+    await dedupeHalves(env, photo.id, photo.bookcase_id, photo.part, crop.shelf_idx, shelf.id);
+    const still = await all<{ id: number }>(env.DB, "SELECT id FROM placements WHERE crop_id = ? AND match_state = 'pending'", cropId);
+    ids.splice(0, ids.length, ...still.map((r) => r.id));
+  }
   for (let i = 0; i < ids.length; i += MATCH_BATCH) {
     await env.JOBS.send({ type: 'match', placementIds: ids.slice(i, i + MATCH_BATCH) });
   }
   await recomputePositions(env.DB, [shelf.id]);
   await maybeFinishPhoto(env, photo.id);
+}
+
+// ---------------------------------------------------------------- split shelves
+
+/**
+ * Once both the left and right part of a shelf have been read, find the books both photos show
+ * (end of the left photo = start of the right photo) and keep only one sighting of each.
+ * The sighting removed is one not yet matched (the right one by preference), so nothing already
+ * in the catalog is disturbed. Safe to run more than once.
+ */
+export async function dedupeHalves(env: Env, photoId: number, bookcaseId: number, part: Part, shelfIdx: number, shelfId: number): Promise<number> {
+  const unread = async (pid: number) =>
+    (await first<{ n: number }>(env.DB, "SELECT COUNT(*) AS n FROM photo_crops WHERE photo_id = ? AND shelf_idx = ? AND status IN ('planned', 'uploaded')", pid, shelfIdx))?.n ?? 1;
+  if ((await unread(photoId)) > 0) return 0;
+
+  const other = otherHalf(part)!;
+  // The newest photo of the other part that has sightings on this shelf.
+  const counterpart = await first<{ id: number }>(
+    env.DB,
+    `SELECT ph.id FROM photos ph
+      WHERE ph.bookcase_id = ? AND ph.part = ? AND ph.id != ?
+        AND EXISTS (SELECT 1 FROM placements x WHERE x.photo_id = ph.id AND x.shelf_id = ? AND x.current = 1)
+      ORDER BY ph.id DESC LIMIT 1`,
+    bookcaseId,
+    other,
+    photoId,
+    shelfId,
+  );
+  if (!counterpart || (await unread(counterpart.id)) > 0) return 0;
+
+  type Row = { id: number; bbox: string; match_state: string; title: string | null };
+  const load = (pid: number) =>
+    all<Row>(
+      env.DB,
+      `SELECT p.id, p.bbox, p.match_state, COALESCE(w.title, p.read_title) AS title
+         FROM placements p LEFT JOIN copies c ON c.id = p.copy_id LEFT JOIN works w ON w.id = c.work_id
+        WHERE p.photo_id = ? AND p.shelf_id = ? AND p.current = 1 AND p.bbox IS NOT NULL AND p.match_state NOT IN ('not_book', 'duplicate')`,
+      pid,
+      shelfId,
+    );
+  const cx = (r: Row) => {
+    const b = JSON.parse(r.bbox) as { x: number; w: number };
+    return b.x + b.w / 2;
+  };
+  const [mine, theirs] = await Promise.all([load(photoId), load(counterpart.id)]);
+  const leftRows = (part === 'left' ? mine : theirs).sort((a, b) => cx(a) - cx(b));
+  const rightRows = (part === 'right' ? mine : theirs).sort((a, b) => cx(a) - cx(b));
+  // Only the inner edges can overlap: right-hand side of the left photo, left-hand side of the right one.
+  const tail = leftRows.filter((r) => cx(r) >= 0.35).slice(-10);
+  const head = rightRows.filter((r) => cx(r) <= 0.65).slice(0, 10);
+  const k = findOverlap(tail.map((r) => r.title), head.map((r) => r.title));
+  let removed = 0;
+  for (let i = 0; i < k; i++) {
+    const l = tail[tail.length - k + i];
+    const r = head[i];
+    const drop = r.match_state === 'pending' ? r : l.match_state === 'pending' ? l : null;
+    if (!drop) continue; // both already in the catalog or review: leave them for a person to decide
+    const res = await run(env.DB, "UPDATE placements SET match_state = 'duplicate', current = 0 WHERE id = ? AND match_state = 'pending'", drop.id);
+    removed += res.meta.changes;
+  }
+  return removed;
 }
 
 // ---------------------------------------------------------------- match
@@ -318,10 +387,20 @@ export async function maybeFinishPhoto(env: Env, photoId: number): Promise<void>
   const shelfIds = shelves.map((s) => s.shelf_id);
   if (shelfIds.length) {
     // Older sightings on these shelves that weren't seen again are no longer current.
-    // (Books added by hand after this photo was taken are left alone.)
+    // (Books added by hand after this photo was taken are left alone.) A left/right part photo
+    // only replaces sightings in its own part: from earlier photos of the same part, or from
+    // whole-width photos on that side of the shelf.
+    const part = (await first<{ part: Part }>(env.DB, 'SELECT part FROM photos WHERE id = ?', photoId))?.part ?? 'whole';
+    const centre = "(json_extract(bbox, '$.x') + json_extract(bbox, '$.w') / 2)";
+    const inPart =
+      part === 'left'
+        ? ` AND (part = 'left' OR (COALESCE(part, 'whole') = 'whole' AND bbox IS NOT NULL AND ${centre} < 0.5))`
+        : part === 'right'
+          ? ` AND (part = 'right' OR (COALESCE(part, 'whole') = 'whole' AND bbox IS NOT NULL AND ${centre} >= 0.5))`
+          : '';
     const inShelves = `shelf_id IN (${shelfIds.map(() => '?').join(',')})`;
     const stale = `current = 1 AND (photo_id IS NULL OR photo_id != ?) AND ${inShelves}
-                   AND seen_at <= (SELECT created_at FROM photos WHERE id = ?)`;
+                   AND seen_at <= (SELECT created_at FROM photos WHERE id = ?)${inPart}`;
     await env.DB.batch([
       env.DB.prepare(
         `UPDATE review_items SET state = 'resolved', resolution = 'superseded by a newer photo', resolved_at = datetime('now')

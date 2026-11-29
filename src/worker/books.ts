@@ -1,4 +1,5 @@
 // Creating/finding works and copies, and linking a placement to a book.
+import { shelfOrderKey, type Part } from '../shared/overlap';
 import { workKey } from '../shared/text';
 import type { Candidate } from '../shared/types';
 import { all, first, insertId, run } from './db';
@@ -54,9 +55,9 @@ export async function findOrCreateWork(db: D1Database, c: Candidate): Promise<{ 
  * moved books are not duplicated.
  */
 export async function linkPlacement(db: D1Database, placementId: number, workId: number): Promise<number> {
-  const p = await first<{ id: number; shelf_id: number; photo_id: number | null }>(
+  const p = await first<{ id: number; shelf_id: number; photo_id: number | null; part: Part | null }>(
     db,
-    'SELECT id, shelf_id, photo_id FROM placements WHERE id = ?',
+    'SELECT id, shelf_id, photo_id, part FROM placements WHERE id = ?',
     placementId,
   );
   if (!p) throw new Error(`placement ${placementId} not found`);
@@ -74,12 +75,16 @@ export async function linkPlacement(db: D1Database, placementId: number, workId:
         AND (old.current = 1 OR NOT EXISTS (SELECT 1 FROM placements x WHERE x.copy_id = old.copy_id AND x.current = 1))
         AND (old.photo_id IS NULL OR old.photo_id != ?)
         AND NOT EXISTS (SELECT 1 FROM placements mine WHERE mine.photo_id = ? AND mine.copy_id = old.copy_id)
+        -- a book seen right now in the other part of this same shelf is a different book, not this one
+        AND NOT (old.current = 1 AND old.shelf_id = ? AND old.part IS NOT NULL AND old.part = ?)
       ORDER BY old.current DESC, (old.shelf_id = ?) DESC, old.seen_at DESC
       LIMIT 1`,
     p.shelf_id,
     workId,
     p.photo_id ?? -1,
     p.photo_id ?? -1,
+    p.shelf_id,
+    p.part === 'left' ? 'right' : p.part === 'right' ? 'left' : '-',
     p.shelf_id,
   );
 
@@ -121,15 +126,16 @@ export async function linkPlacement(db: D1Database, placementId: number, workId:
 /** Recompute left-to-right positions of everything currently on the given shelves. */
 export async function recomputePositions(db: D1Database, shelfIds: number[]): Promise<void> {
   for (const sid of shelfIds) {
-    const rows = await all<{ id: number; bbox: string | null; position: number | null }>(
+    const rows = await all<{ id: number; bbox: string | null; position: number | null; part: Part | null }>(
       db,
-      "SELECT id, bbox, position FROM placements WHERE shelf_id = ? AND current = 1 AND match_state != 'not_book'",
+      "SELECT id, bbox, position, part FROM placements WHERE shelf_id = ? AND current = 1 AND match_state NOT IN ('not_book', 'duplicate')",
       sid,
     );
     const withBox = rows
       .map((r) => {
         const b = r.bbox ? (JSON.parse(r.bbox) as { x: number; w: number }) : null;
-        return { id: r.id, key: b ? b.x + b.w / 2 : 10 + (r.position ?? 0) };
+        // Left part first, then right part; a whole-width photo spans both.
+        return { id: r.id, key: b ? shelfOrderKey(r.part, b.x + b.w / 2) : 10 + (r.position ?? 0) };
       })
       .sort((a, b) => a.key - b.key);
     if (withBox.length === 0) continue;

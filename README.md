@@ -27,6 +27,15 @@ Phases 1 (Catalog) and 2 (Search & locate) of the PRD are built. Phase 3 (reorga
 - **Locate:** the book page shows where it is, when the photo was taken (with a nudge after two weeks), and **Show me up close** opens the full-resolution, zoomable spine. Loaned books show who has them.
 - **Rescans:** a **Changes** screen (from Scan or the bookcase's photo list) shows added, moved and not-seen books. For each one not seen: *still here*, *loaned* (to whom), *given away* or *missing*. A book that turns up on another bookcase, or comes back from a loan, is matched to the same copy, never duplicated.
 
+## Wide shelves in two photos
+
+If a shelf (or a whole bookcase) is too wide for one photo, photograph it in two parts: on the confirm step choose **Left part** or **Right part** (or say "left side" / "right side" in the description). Let the photos overlap by a few books.
+
+- Once both parts are read, the app matches the end of the left photo to the start of the right photo by the *sequence* of titles and keeps one sighting of each shared book, before anything is matched or sent to review. Two genuine copies side by side are not merged.
+- Positions run across the whole shelf, left part first; "Show me" uses whichever photo the book is in.
+- Rescanning one part only affects that part. A whole-width photo replaces both.
+- Usually one landscape photo of the whole shelf is enough: the app already splits wide shelves into full-resolution sections itself.
+
 ## How it works
 
 ```

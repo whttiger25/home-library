@@ -28,7 +28,7 @@ function check(cond, msg) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function scanPhoto(description) {
+async function scanPhoto(description, cropW = 1800) {
   const parsed = await call('/scan/parse', { method: 'POST', json: { description } });
   const form = new FormData();
   form.set('work', new Blob([img], { type: 'image/jpeg' }), 'work.jpg');
@@ -41,11 +41,12 @@ async function scanPhoto(description) {
   form.set('bookcase_name', parsed.bookcase_name);
   form.set('whole', String(parsed.whole_bookcase));
   form.set('shelves', JSON.stringify(parsed.shelves));
+  form.set('part', parsed.part ?? 'whole');
   form.set('description', description);
   const { id } = await call('/photos', { method: 'POST', body: form });
   const layout = await call(`/photos/${id}/layout?orig_w=2400&orig_h=1800`, { method: 'POST' });
   for (const c of layout.crops) {
-    await call(`/photos/${id}/crops/${c.id}?w=1800&h=600`, { method: 'PUT', body: img, headers: { 'Content-Type': 'image/jpeg' } });
+    await call(`/photos/${id}/crops/${c.id}?w=${cropW}&h=600`, { method: 'PUT', body: img, headers: { 'Content-Type': 'image/jpeg' } });
   }
   for (let i = 0; i < 60; i++) {
     const { photo } = await call(`/photos/${id}`);
@@ -261,5 +262,29 @@ const p2e = await scanPhoto('Bookcase #2 Living room, shelf 1');
 check(p2e.id > newest, `new photo got a fresh id (${p2e.id}), not the deleted newest one (${newest})`);
 const fresh = await fetch(`${BASE}/api/img/photos/${newest}/work.jpg`, { headers: { cookie } });
 check(fresh.status === 404, 'the deleted photo\'s image is gone');
+
+console.log('split shelf: left and right parts with overlap');
+const left = await scanPhoto('Bookcase #3 Living room, shelf 1, left side', 1777);
+check(left.parsed.part === 'left' && left.photo.part === 'left', 'left part understood from the description');
+check(left.photo.matched === 5, `left part: ${left.photo.matched} books`);
+const right = await scanPhoto('Bookcase #3 Living room, shelf 1, right side', 1778);
+check(right.photo.part === 'right' && right.photo.duplicates === 2, `right part: ${right.photo.duplicates} books already in the left photo`);
+check(right.photo.matched === 2 && right.photo.replaced === 0, 'only the 2 new books added; nothing from the left part replaced');
+const case3 = (await call('/library')).rooms.flatMap((r) => r.bookcases).find((b) => b.name === 'Bookcase #3');
+let shelf3 = (await call(`/bookcases/${case3.id}`)).shelves[0].items;
+const order = ['Matilda', 'The BFG', 'The Twits', 'Wonder', 'Holes', 'Coraline', 'Stig of the Dump'];
+check(shelf3.map((i) => i.title).join('|') === order.join('|'), `whole shelf in order: ${shelf3.map((i) => i.title).join(', ')}`);
+check(shelf3.map((i) => i.position).join(',') === '1,2,3,4,5,6,7', 'positions run across both parts');
+check(shelf3.find((i) => i.title === 'Coraline').photo_id === right.id && shelf3.find((i) => i.title === 'Matilda').photo_id === left.id, 'each book is shown on the photo it is in');
+cat = (await call('/catalog')).books;
+check(cat.filter((x) => (x.title === 'Wonder' || x.title === 'Holes') && x.location?.bookcase === 'Bookcase #3').length === 2, 'overlap books counted once on this bookcase');
+
+console.log('split shelf: rescanning only the left part');
+const left2 = await scanPhoto('Bookcase #3 Living room, shelf 1, left side', 1777);
+ch = await call(`/photos/${left2.id}/changes`);
+check(ch.unchanged === 5 && ch.not_seen.length === 0 && ch.added.length === 0, `left rescan: ${ch.unchanged} unchanged, ${ch.not_seen.length} not seen`);
+shelf3 = (await call(`/bookcases/${case3.id}`)).shelves[0].items;
+check(shelf3.map((i) => i.title).join('|') === order.join('|'), 'right part untouched; still 7 books in order');
+check((await call('/catalog')).books.filter((x) => x.title === 'Coraline').length === 1, 'no duplicates after the rescan');
 
 console.log('\nALL CHECKS PASSED');

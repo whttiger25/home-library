@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { PhotoProgress } from '../../shared/types';
 import { ApiError, api } from '../api';
-import { dismissJob, resumeScan, startScan, useLocalJobs, type ScanTarget } from '../scanQueue';
+import { dismissJob, partLabel, resumeScan, startScan, useLocalJobs, type ScanTarget } from '../scanQueue';
 import { reloadCatalog } from '../catalog';
 import { useLibrary } from './Library';
 
@@ -31,7 +31,7 @@ export function Scan() {
     try {
       const r = await api<{
         room_id: number | null; room_name: string; bookcase_id: number | null; bookcase_name: string;
-        whole_bookcase: boolean; shelves: number[]; understood: boolean; question: string;
+        whole_bookcase: boolean; shelves: number[]; part: 'whole' | 'left' | 'right'; understood: boolean; question: string;
       }>('/scan/parse', { method: 'POST', json: { description } });
       setTarget({
         room_id: r.room_id,
@@ -40,6 +40,7 @@ export function Scan() {
         bookcase_name: r.bookcase_name,
         whole: r.whole_bookcase || r.shelves.length === 0,
         shelves: r.shelves,
+        part: r.part ?? 'whole',
         description,
         understood: r.understood,
         question: r.question,
@@ -174,6 +175,21 @@ export function Scan() {
                 onChange={(shelves) => setTarget({ ...target, shelves })}
               />
             )}
+            <div className="stack">
+              <span className="muted small">How much of the width is in the photo?</span>
+              <div className="segmented">
+                {(['whole', 'left', 'right'] as const).map((p) => (
+                  <button key={p} type="button" className={target.part === p ? 'active' : ''} aria-pressed={target.part === p} onClick={() => setTarget({ ...target, part: p })}>
+                    {p === 'whole' ? 'Whole width' : p === 'left' ? 'Left part' : 'Right part'}
+                  </button>
+                ))}
+              </div>
+              {target.part !== 'whole' && (
+                <p className="muted small">
+                  Too wide for one photo? Take the left part and the right part, letting them overlap by a few books. Books in both photos are counted once.
+                </p>
+              )}
+            </div>
             <div className="row">
               <button className="primary" disabled={!target.room_name.trim() || !target.bookcase_name.trim() || (!target.whole && target.shelves.length === 0)} onClick={go}>
                 Upload and read
@@ -223,7 +239,7 @@ function stageText(p: PhotoProgress): string {
     if (p.crops_done < p.crops_total) return `Reading spines: ${p.crops_done} of ${p.crops_total} sections done, ${p.spines} spines so far`;
     return `Looking up books: ${p.matched + p.review} of ${p.spines} done`;
   }
-  return `${p.matched} books added${p.review ? `, ${p.review} to review` : ''}${p.error ? ` (${p.error})` : ''}`;
+  return `${p.matched} books added${p.review ? `, ${p.review} to review` : ''}${p.duplicates ? `, ${p.duplicates} already in the other part's photo` : ''}${p.error ? ` (${p.error})` : ''}`;
 }
 
 function Progress() {
@@ -274,6 +290,7 @@ function Progress() {
             <div className="grow">
               <strong>
                 {p.room} › {p.bookcase}
+                {p.part !== 'whole' && <span className="muted"> · {partLabel(p.part)}</span>}
               </strong>
               <div className={p.status === 'failed' ? 'error small' : 'muted small'}>
                 {busy && <span className="spinner" />} {stageText(p)}

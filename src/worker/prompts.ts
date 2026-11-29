@@ -13,6 +13,7 @@ export const ParseScopeSchema = z.object({
   bookcase_name: z.string().describe('bookcase name, e.g. "Bookcase #1"'),
   whole_bookcase: z.boolean().describe('true if the photo shows the entire bookcase'),
   shelves: z.array(z.number().int()).describe('shelf numbers shown (1 = top) when not the whole bookcase; empty otherwise'),
+  part: z.enum(['whole', 'left', 'right']).describe('"left"/"right" if the photo shows only the left or right part of a wide shelf or bookcase; otherwise "whole"'),
   understood: z.boolean().describe('false if the description is too vague to tell the room or bookcase'),
   question: z.string().describe('if not understood, a short question to ask the user; otherwise empty'),
 });
@@ -20,7 +21,7 @@ export const ParseScopeSchema = z.object({
 export function parseScopePrompt(description: string, library: { id: number; name: string; bookcases: { id: number; name: string }[] }[]) {
   return {
     system: `You turn a short description of a bookshelf photo into a structured location. ${HOUSEHOLD}
-Match existing rooms and bookcases loosely (case, punctuation, "#1" vs "1" vs "one", possessives). Only return an id when it clearly refers to that existing room or bookcase. Shelves are numbered from the top, starting at 1 ("top shelf" = 1). If the description names no shelf, assume the whole bookcase.`,
+Match existing rooms and bookcases loosely (case, punctuation, "#1" vs "1" vs "one", possessives). Only return an id when it clearly refers to that existing room or bookcase. Shelves are numbered from the top, starting at 1 ("top shelf" = 1). If the description names no shelf, assume the whole bookcase. A wide shelf may be photographed in two parts: "left side", "left half", "first half" mean part "left"; "right side", "right half", "second half" mean part "right".`,
     text: `Existing rooms and bookcases (JSON):\n${JSON.stringify(library)}\n\nDescription: ${description}`,
   };
 }

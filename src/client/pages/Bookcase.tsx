@@ -8,7 +8,7 @@ import { PhotoHighlight } from '../components/Photo';
 
 interface Data {
   bookcase: { id: number; name: string; room: string; room_id: number; shelf_count: number; notes: string | null; rules: string | null };
-  photos: { id: number; width: number; height: number; status: string; scope: 'all' | number[]; created_at: string }[];
+  photos: { id: number; width: number; height: number; status: string; scope: 'all' | number[]; part: string; created_at: string }[];
   shelves: {
     id: number;
     idx: number;
@@ -157,10 +157,12 @@ export function Bookcase() {
         <section className="card stack">
           <h2>Photos</h2>
           {d.photos.map((p) => (
-            <div key={p.id} className="row between small">
+            <div key={p.id} className="photo-row small">
               <span>
-                {new Date(p.created_at.replace(' ', 'T') + 'Z').toLocaleString()} · {p.scope === 'all' ? 'whole bookcase' : `shelf ${p.scope.join(', ')}`} · {p.status}
+                {new Date(p.created_at.replace(' ', 'T') + 'Z').toLocaleString()} · {p.scope === 'all' ? 'whole bookcase' : `shelf ${p.scope.join(', ')}`}
+                {p.part !== 'whole' ? ` (${p.part} part)` : ''} · {p.status}
               </span>
+              <div className="row wrap">
               {p.status === 'ready' && (
                 <Link className="button small" to={`/photos/${p.id}/changes`}>
                   Changes
@@ -183,6 +185,7 @@ export function Bookcase() {
               >
                 Delete
               </button>
+              </div>
             </div>
           ))}
         </section>

@@ -196,9 +196,9 @@ books.post('/books', async (c) => {
   const w = await findOrCreateWork(db, body.candidate as Candidate);
   const copyId = await insertId(db, 'INSERT INTO copies (work_id) VALUES (?)', w.id);
   if (body.shelf_id) {
-    const onShelf = await all<{ id: number; position: number | null; bbox: string | null; photo_id: number | null }>(
+    const onShelf = await all<{ id: number; position: number | null; bbox: string | null; photo_id: number | null; part: string | null }>(
       db,
-      "SELECT id, position, bbox, photo_id FROM placements WHERE shelf_id = ? AND current = 1 AND match_state != 'not_book' ORDER BY position",
+      "SELECT id, position, bbox, photo_id, part FROM placements WHERE shelf_id = ? AND current = 1 AND match_state NOT IN ('not_book', 'duplicate') ORDER BY position",
       body.shelf_id,
     );
     const pos = Math.min(body.position ?? onShelf.length + 1, onShelf.length + 1);
@@ -208,18 +208,25 @@ books.post('/books', async (c) => {
     const rb = parseJson<{ x: number; y: number; w: number; h: number } | null>(right?.bbox, null);
     let bbox: string | null = null;
     let photoId: number | null = null;
+    let part: string | null = null;
+    // Place the marker against one neighbour, in that neighbour's photo (they may be in different
+    // photos when a shelf was photographed in two parts).
+    const refRow = lb ? left : right;
     const ref = lb ?? rb;
-    if (ref) {
-      const x = lb && rb ? (lb.x + lb.w + rb.x) / 2 : lb ? lb.x + lb.w + 0.002 : rb!.x - 0.004;
+    if (ref && refRow) {
+      const sameFrame = lb && rb && left!.photo_id === right!.photo_id;
+      const x = sameFrame ? (lb!.x + lb!.w + rb!.x) / 2 : lb ? lb.x + lb.w + 0.002 : rb!.x - 0.004;
       bbox = JSON.stringify({ x: Math.max(0, x - 0.002), y: ref.y, w: 0.004, h: ref.h });
-      photoId = (lb ? left : right)!.photo_id;
+      photoId = refRow.photo_id;
+      part = refRow.part;
     }
     await run(
       db,
-      "INSERT INTO placements (copy_id, shelf_id, photo_id, position, bbox, confidence, match_state, current) VALUES (?, ?, ?, ?, ?, 'high', 'matched', 1)",
+      "INSERT INTO placements (copy_id, shelf_id, photo_id, part, position, bbox, confidence, match_state, current) VALUES (?, ?, ?, ?, ?, ?, 'high', 'matched', 1)",
       copyId,
       body.shelf_id,
       photoId,
+      part,
       bbox ? null : pos + 0.5,
       bbox,
     );

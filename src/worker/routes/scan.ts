@@ -2,6 +2,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { normalizeShelves, planCrops } from '../../shared/geometry';
+import { isPart, type Part } from '../../shared/overlap';
 import type { PhotoProgress } from '../../shared/types';
 import { recomputePositions } from '../books';
 import { callClaude, imageBlock } from '../claude';
@@ -37,6 +38,7 @@ scan.post('/scan/parse', async (c) => {
     bookcase_id: bc?.id ?? null,
     bookcase_name: bc?.name ?? result.bookcase_name,
     shelves: result.whole_bookcase ? [] : [...new Set(result.shelves.filter((s) => s >= 1))].sort((a, b) => a - b),
+    part: result.part,
   });
 });
 
@@ -44,7 +46,7 @@ scan.post('/scan/parse', async (c) => {
  * Insert a photo with an id that has never been used before. SQLite would otherwise hand a
  * deleted newest photo's id to the next one, and its stored images live under that id.
  */
-async function insertPhoto(db: D1Database, bookcaseId: number, scope: string, description: string | null, width: number, height: number): Promise<number> {
+async function insertPhoto(db: D1Database, bookcaseId: number, scope: string, part: Part, description: string | null, width: number, height: number): Promise<number> {
   for (let attempt = 0; attempt < 5; attempt++) {
     const row = await first<{ next: number }>(
       db,
@@ -54,8 +56,8 @@ async function insertPhoto(db: D1Database, bookcaseId: number, scope: string, de
     try {
       await db.batch([
         db
-          .prepare("INSERT INTO photos (id, bookcase_id, scope, description, key_work, width, height, status) VALUES (?, ?, ?, ?, '', ?, ?, 'uploaded')")
-          .bind(id, bookcaseId, scope, description, width, height),
+          .prepare("INSERT INTO photos (id, bookcase_id, scope, part, description, key_work, width, height, status) VALUES (?, ?, ?, ?, ?, '', ?, ?, 'uploaded')")
+          .bind(id, bookcaseId, scope, part, description, width, height),
         db.prepare("INSERT INTO settings (key, value) VALUES ('last_photo_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(String(id)),
       ]);
       return id;
@@ -104,7 +106,8 @@ scan.post('/photos', async (c) => {
   const shelves = parseJson<number[]>(fields.shelves, []).filter((n) => Number.isInteger(n) && n >= 1);
   const scope = fields.whole === 'true' || shelves.length === 0 ? 'all' : shelves;
 
-  const id = await insertPhoto(c.env.DB, bookcaseId, JSON.stringify(scope), fields.description ?? null, width, height);
+  const part: Part = isPart(fields.part) ? fields.part : 'whole';
+  const id = await insertPhoto(c.env.DB, bookcaseId, JSON.stringify(scope), part, fields.description ?? null, width, height);
   const keyWork = `photos/${id}/work.jpg`;
   await c.env.PHOTOS.put(keyWork, work.stream(), { httpMetadata: { contentType: 'image/jpeg' } });
   let keyOriginal: string | null = null;
@@ -120,7 +123,7 @@ scan.post('/photos/:id/layout', async (c) => {
   const db = c.env.DB;
   const id = Number(c.req.param('id'));
   const photo = await first<{
-    id: number; bookcase_id: number; scope: string; key_work: string; width: number; height: number; status: string; description: string | null;
+    id: number; bookcase_id: number; scope: string; part: string; key_work: string; width: number; height: number; status: string; description: string | null;
   }>(db, 'SELECT * FROM photos WHERE id = ?', id);
   if (!photo) return c.json({ error: 'not found' }, 404);
   if (photo.status !== 'uploaded' && photo.status !== 'layout_done') return c.json({ error: `photo is already ${photo.status}` }, 409);
@@ -136,7 +139,11 @@ scan.post('/photos/:id/layout', async (c) => {
       ? `the whole of "${bc?.name}" in "${bc?.room}". Return every shelf row.`
       : `only shelf ${scope.join(', ')} (counted from the top) of "${bc?.name}" in "${bc?.room}". Return only ${scope.length === 1 ? 'that shelf row' : `those ${scope.length} shelf rows`}, ignoring partial rows of other shelves at the image edges.`;
 
-  const prompt = layoutPrompt(photo.width, photo.height, `${scopeText}${photo.description ? ` (their words: "${photo.description}")` : ''}`);
+  const partText =
+    photo.part === 'left' || photo.part === 'right'
+      ? ` The photo shows only the ${photo.part} part of the shelf width; the rest is in another photo. Rows will run off the ${photo.part === 'left' ? 'right' : 'left'} edge of the image — that is expected.`
+      : '';
+  const prompt = layoutPrompt(photo.width, photo.height, `${scopeText}${partText}${photo.description ? ` (their words: "${photo.description}")` : ''}`);
   const layout = await callClaude(c.env, {
     purpose: 'layout',
     schema: LayoutSchema,
@@ -200,11 +207,12 @@ scan.put('/photos/:id/crops/:cropId', async (c) => {
 });
 
 const PROGRESS_SQL = `
-  SELECT p.id, p.bookcase_id, b.name AS bookcase, r.name AS room, p.description, p.status, p.error, p.width, p.height, p.created_at,
+  SELECT p.id, p.bookcase_id, b.name AS bookcase, r.name AS room, p.description, p.status, p.error, p.width, p.height, p.created_at, p.part,
     (SELECT COUNT(*) FROM photo_crops WHERE photo_id = p.id) AS crops_total,
     (SELECT COUNT(*) FROM photo_crops WHERE photo_id = p.id AND status != 'planned') AS crops_uploaded,
     (SELECT COUNT(*) FROM photo_crops WHERE photo_id = p.id AND status IN ('done','failed')) AS crops_done,
-    (SELECT COUNT(*) FROM placements WHERE photo_id = p.id AND crop_id IS NOT NULL AND match_state != 'not_book') AS spines,
+    (SELECT COUNT(*) FROM placements WHERE photo_id = p.id AND crop_id IS NOT NULL AND match_state NOT IN ('not_book', 'duplicate')) AS spines,
+    (SELECT COUNT(*) FROM placements WHERE photo_id = p.id AND match_state = 'duplicate') AS duplicates,
     (SELECT COUNT(*) FROM placements WHERE photo_id = p.id AND crop_id IS NOT NULL AND match_state = 'matched') AS matched,
     (SELECT COUNT(*) FROM placements WHERE photo_id = p.id AND match_state = 'review') AS review,
     (SELECT COUNT(*) FROM placements WHERE photo_id = p.id AND match_state = 'pending') AS pending,
