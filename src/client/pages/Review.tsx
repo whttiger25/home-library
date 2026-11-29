@@ -5,7 +5,7 @@ import type { Candidate } from '../../shared/types';
 import { LANGUAGES } from '../../shared/types';
 import { api } from '../api';
 import { CandidateList, FallbackPanel } from '../components/Lookup';
-import { SpineCrop } from '../components/Photo';
+import { SpineCrop, type CropSource } from '../components/Photo';
 
 interface Item {
   id: number;
@@ -21,6 +21,7 @@ interface Item {
   photo_id: number | null;
   photo_w: number | null;
   photo_h: number | null;
+  crop: CropSource | null;
   shelf: number;
   bookcase: string;
   room: string;
@@ -104,7 +105,14 @@ export function Review({ onChange }: { onChange: () => void }) {
           </div>
           <div className="row top">
             {item.photo_id && item.bbox && item.photo_w && item.photo_h && (
-              <SpineCrop photoId={item.photo_id} width={item.photo_w} height={item.photo_h} box={item.bbox} />
+              <SpineCrop
+                photoId={item.photo_id}
+                width={item.photo_w}
+                height={item.photo_h}
+                box={item.bbox}
+                crop={item.crop}
+                caption={item.read_title ? `Read as “${item.read_title}”` : item.reason}
+              />
             )}
             <div className="stack grow">
               <p>

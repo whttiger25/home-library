@@ -36,17 +36,24 @@ review.get('/review', async (c) => {
     `SELECT ri.id, ri.reason, ri.candidates, ri.state, ri.created_at, ri.placement_id,
             p.bbox, p.read_title, p.read_author, p.spine_text, p.confidence, p.read_language, p.photo_id,
             ph.width AS photo_w, ph.height AS photo_h,
+            pc.key AS crop_key, pc.x AS crop_x, pc.y AS crop_y, pc.w AS crop_w, pc.h AS crop_h, pc.px_w AS crop_px_w, pc.px_h AS crop_px_h,
             s.idx AS shelf, b.id AS bookcase_id, b.name AS bookcase, r.name AS room
        FROM review_items ri
        JOIN placements p ON p.id = ri.placement_id
        JOIN shelves s ON s.id = p.shelf_id JOIN bookcases b ON b.id = s.bookcase_id JOIN rooms r ON r.id = b.room_id
        LEFT JOIN photos ph ON ph.id = p.photo_id
+       LEFT JOIN photo_crops pc ON pc.id = p.crop_id
       WHERE ri.state = ? ORDER BY ri.photo_id, s.idx, p.position LIMIT 200`,
     state,
   );
   const counts = await all<{ state: string; n: number }>(c.env.DB, "SELECT state, COUNT(*) AS n FROM review_items WHERE state != 'resolved' GROUP BY state");
   return c.json({
-    items: rows.map((r) => ({ ...r, candidates: parseJson<Candidate[]>(r.candidates, []), bbox: parseJson(r.bbox, null) })),
+    items: rows.map(({ crop_key, crop_x, crop_y, crop_w, crop_h, crop_px_w, crop_px_h, ...r }) => ({
+      ...r,
+      candidates: parseJson<Candidate[]>(r.candidates, []),
+      bbox: parseJson(r.bbox, null),
+      crop: crop_key ? { key: crop_key, x: crop_x, y: crop_y, w: crop_w, h: crop_h, px_w: crop_px_w, px_h: crop_px_h } : null,
+    })),
     counts: Object.fromEntries(counts.map((x) => [x.state, x.n])),
   });
 });

@@ -511,6 +511,10 @@ td.num {
   border-radius: 8px;
   background: #000;
   flex-shrink: 0;
+  padding: 0;
+  border: none;
+  min-height: 0;
+  display: block;
 }
 .spine-crop img {
   position: absolute;
@@ -599,4 +603,96 @@ table.compare td:first-child {
 }
 table.compare td.num {
   padding-left: 10px;
+}
+
+.zoom-badge {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 14px;
+  line-height: 24px;
+  text-align: center;
+}
+
+/* full-screen zoom viewer */
+.viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: #000;
+  display: flex;
+  flex-direction: column;
+}
+.viewer-stage {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+}
+.viewer-content {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+.viewer-image {
+  position: relative;
+  transform-origin: center;
+}
+.viewer-image img {
+  display: block;
+  user-select: none;
+  -webkit-user-drag: none;
+  pointer-events: none;
+}
+.viewer-box {
+  position: absolute;
+  border: 3px solid var(--highlight);
+  border-radius: 2px;
+  pointer-events: none;
+}
+.viewer-bar {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+  background: rgba(0, 0, 0, 0.85);
+}
+.viewer-bar button {
+  background: #222;
+  color: #fff;
+  border-color: #444;
+}
+.viewer-bar button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.viewer-caption,
+.viewer-hint {
+  position: absolute;
+  left: 0;
+  right: 0;
+  text-align: center;
+  color: #ddd;
+  font-size: 0.8rem;
+  pointer-events: none;
+  padding: 0 16px;
+}
+.viewer-caption {
+  top: calc(12px + env(safe-area-inset-top));
+  font-size: 0.95rem;
+  color: #fff;
+  text-shadow: 0 1px 3px #000;
+}
+.viewer-hint {
+  bottom: calc(70px + env(safe-area-inset-bottom));
+  text-shadow: 0 1px 3px #000;
 }
