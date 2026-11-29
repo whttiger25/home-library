@@ -32,6 +32,14 @@ export function CandidateList({ candidates, onPick, busy }: { candidates: Candid
   );
 }
 
+/** Plain words for databases that failed (rather than just had no match). */
+function sourceProblems(sources?: Record<string, string>): string {
+  return Object.entries(sources ?? {})
+    .filter(([, status]) => status !== 'ok' && status !== 'not found')
+    .map(([name, status]) => `${name} ${status}${/429/.test(status) && name === 'Google Books' ? ' — a free Google Books API key fixes this' : ''}`)
+    .join('; ');
+}
+
 async function decodeBarcode(file: File): Promise<string | null> {
   const { BrowserMultiFormatReader } = await import('@zxing/browser');
   const url = URL.createObjectURL(file);
@@ -72,9 +80,15 @@ export function FallbackPanel({ onCandidates, initialTitle = '', initialAuthor =
 
   const byIsbn = (value: string) =>
     run('isbn', async () => {
-      const r = await api<{ candidates: Candidate[] }>('/lookup/isbn', { method: 'POST', json: { isbn: value } });
-      if (r.candidates.length === 0) throw new Error(`No book found for ISBN ${value}. Try the cover photo instead.`);
-      onCandidates(r.candidates, `ISBN ${value}`);
+      const r = await api<{ candidates: Candidate[]; isbn: string; sources?: Record<string, string> }>('/lookup/isbn', { method: 'POST', json: { isbn: value } });
+      if (r.candidates.length > 0) {
+        onCandidates(r.candidates, `ISBN ${value}`);
+        return;
+      }
+      // Not found: say why, and still let the book be saved with what we know plus the ISBN.
+      const why = sourceProblems(r.sources);
+      const typed = title.trim() ? [{ title: title.trim(), authors: author.trim() ? [author.trim()] : [], isbn: r.isbn, language: language || null, source: 'manual' as const }] : [];
+      onCandidates(typed, `ISBN ${value} isn’t in the book databases${why ? ` (${why})` : ''}.${typed.length ? ' You can still save it with the title above and this ISBN.' : ' Try the cover photo.'}`);
     });
 
   const onCover = (file: File) =>
@@ -103,9 +117,10 @@ export function FallbackPanel({ onCandidates, initialTitle = '', initialAuthor =
   const bySearch = () =>
     run('search', async () => {
       const p = new URLSearchParams({ title, author, language });
-      const r = await api<{ candidates: Candidate[] }>(`/lookup/search?${p}`);
-      const typed: Candidate = { title: title.trim(), authors: author.trim() ? [author.trim()] : [], language: language || null, source: 'manual' };
-      onCandidates([...r.candidates, typed], r.candidates.length ? undefined : 'Nothing found online; you can still use what you typed.');
+      const r = await api<{ candidates: Candidate[]; sources?: Record<string, string> }>(`/lookup/search?${p}`);
+      const typed: Candidate = { title: title.trim(), authors: author.trim() ? [author.trim()] : [], isbn: isbn.trim() || null, language: language || null, source: 'manual' };
+      const why = sourceProblems(r.sources);
+      onCandidates([...r.candidates, typed], r.candidates.length ? undefined : `Nothing found online${why ? ` (${why})` : ''}; you can still use what you typed.`);
     });
 
   return (

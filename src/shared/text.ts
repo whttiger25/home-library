@@ -111,3 +111,23 @@ const SPIN_OFF = /\b(sticker|stickers|activity|activities|colou?ring|make and do
 export function isSpinOff(candidateTitle: string, readTitle: string): boolean {
   return SPIN_OFF.test(candidateTitle) && !SPIN_OFF.test(readTitle);
 }
+
+/** Both forms of an ISBN (10 and 13 digits) where they exist; databases often index only one. */
+export function isbnVariants(isbn: string): string[] {
+  const clean = cleanIsbn(isbn);
+  if (!clean) return [];
+  if (clean.length === 10) {
+    const core = '978' + clean.slice(0, 9);
+    let sum = 0;
+    for (let i = 0; i < 12; i++) sum += Number(core[i]) * (i % 2 === 0 ? 1 : 3);
+    return [clean, core + ((10 - (sum % 10)) % 10)];
+  }
+  if (clean.startsWith('978')) {
+    const core = clean.slice(3, 12);
+    let sum = 0;
+    for (let i = 0; i < 9; i++) sum += Number(core[i]) * (10 - i);
+    const check = (11 - (sum % 11)) % 11;
+    return [clean, core + (check === 10 ? 'X' : String(check))];
+  }
+  return [clean];
+}

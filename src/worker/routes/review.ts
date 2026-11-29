@@ -7,7 +7,7 @@ import { findOrCreateWork, linkPlacement, recomputePositions } from '../books';
 import { callClaude, imageBlock } from '../claude';
 import { all, first, parseJson, run } from '../db';
 import type { Env } from '../env';
-import { findCandidates, lookupIsbn } from '../metadata';
+import { findCandidates, lookupIsbn, takeSourceStatus } from '../metadata';
 import { CoverSchema, coverPrompt } from '../prompts';
 
 export const review = new Hono<{ Bindings: Env }>();
@@ -119,7 +119,9 @@ review.post('/lookup/isbn', async (c) => {
   const { isbn } = z.object({ isbn: z.string() }).parse(await c.req.json());
   const clean = cleanIsbn(isbn);
   if (!clean) return c.json({ error: 'That doesn’t look like a valid ISBN.' }, 400);
-  return c.json({ candidates: await lookupIsbn(clean), isbn: clean });
+  takeSourceStatus();
+  const candidates = await lookupIsbn(clean);
+  return c.json({ candidates, isbn: clean, sources: takeSourceStatus() });
 });
 
 review.get('/lookup/search', async (c) => {
@@ -127,7 +129,9 @@ review.get('/lookup/search', async (c) => {
   const author = c.req.query('author') ?? '';
   const language = c.req.query('language') || null;
   if (!title.trim()) return c.json({ candidates: [] });
-  return c.json({ candidates: await findCandidates({ title, author, language }) });
+  takeSourceStatus();
+  const candidates = await findCandidates({ title, author, language });
+  return c.json({ candidates, sources: takeSourceStatus() });
 });
 
 /** Identify a book from a cover photo (front or back). Body: image/jpeg. */

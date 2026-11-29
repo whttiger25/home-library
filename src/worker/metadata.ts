@@ -1,5 +1,5 @@
 // Book metadata lookups: Open Library first, Google Books as a fallback (and for Spanish titles).
-import { authorSimilarity, cleanIsbn, isSpinOff, primaryAuthor, titleSimilarity } from '../shared/text';
+import { authorSimilarity, isSpinOff, isbnVariants, primaryAuthor, titleSimilarity } from '../shared/text';
 import type { Candidate } from '../shared/types';
 
 const UA = { 'User-Agent': 'home-library-app/0.1 (personal home library catalog)' };
@@ -20,14 +20,52 @@ interface OlDoc {
   number_of_pages_median?: number;
 }
 
+export type SourceName = 'Open Library' | 'Google Books';
+/** What happened when each book database was last asked, so the app can say *why* nothing was found. */
+let sourceStatus: Partial<Record<SourceName, string>> = {};
+
+export function takeSourceStatus(): Partial<Record<SourceName, string>> {
+  const s = sourceStatus;
+  sourceStatus = {};
+  return s;
+}
+
+function sourceOf(url: string): SourceName {
+  return url.includes('googleapis.com') ? 'Google Books' : 'Open Library';
+}
+
+function note(source: SourceName, status: string) {
+  // A success anywhere for a source wins over a failure on another request to it.
+  if (sourceStatus[source] !== 'ok') sourceStatus[source] = status;
+}
+
 async function getJson<T>(url: string): Promise<T | null> {
+  const source = sourceOf(url);
   try {
     const r = await fetch(url, { headers: UA, signal: AbortSignal.timeout(8000) });
-    if (!r.ok) return null;
+    if (!r.ok) {
+      note(source, r.status === 429 ? 'refused: too many requests (429)' : r.status === 404 ? 'not found' : `error ${r.status}`);
+      if (r.status !== 404) console.warn(`${source} ${r.status} for ${url.replace(/key=[^&]+/, 'key=…')}`);
+      return null;
+    }
+    note(source, 'ok');
     return (await r.json()) as T;
-  } catch {
+  } catch (e) {
+    note(source, 'unreachable (timed out)');
+    console.warn(`${source} unreachable: ${e instanceof Error ? e.message : e}`);
     return null;
   }
+}
+
+interface OlEdition {
+  title: string;
+  subtitle?: string;
+  authors?: { key: string }[];
+  covers?: number[];
+  publish_date?: string;
+  number_of_pages?: number;
+  works?: { key: string }[];
+  languages?: { key: string }[];
 }
 
 function fromOl(d: OlDoc, preferLang?: string): Candidate {
@@ -114,16 +152,54 @@ export async function gbSearch(title: string, author?: string, lang?: string): P
   return [];
 }
 
+/**
+ * Look a book up by ISBN, trying both the 10- and 13-digit forms: Open Library's edition record
+ * (covers far more books than its search index), then its search index, then Google Books.
+ */
 export async function lookupIsbn(raw: string): Promise<Candidate[]> {
-  const isbn = cleanIsbn(raw);
-  if (!isbn) return [];
-  const ol = await getJson<{ docs: OlDoc[] }>(
-    `https://openlibrary.org/search.json?${new URLSearchParams({ isbn, limit: '1', fields: OL_FIELDS })}`,
-  );
-  const fromOpenLibrary = (ol?.docs ?? []).map((d) => ({ ...fromOl(d), isbn, score: 1 }));
-  if (fromOpenLibrary.length) return fromOpenLibrary;
-  const gb = await getJson<{ items?: GbVolume[] }>(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}${gbAuth()}`);
-  return (gb?.items ?? []).slice(0, 1).map((v) => ({ ...fromGb(v), isbn, score: 1 }));
+  const variants = isbnVariants(raw);
+  if (variants.length === 0) return [];
+  const isbn = variants.find((v) => v.length === 13) ?? variants[0];
+
+  // 1. Open Library edition record (follows the redirect to the edition).
+  for (const v of variants) {
+    const ed = await getJson<OlEdition>(`https://openlibrary.org/isbn/${v}.json`);
+    if (!ed?.title) continue;
+    const authors: string[] = [];
+    for (const a of (ed.authors ?? []).slice(0, 2)) {
+      const au = await getJson<{ name?: string }>(`https://openlibrary.org${a.key}.json`);
+      if (au?.name) authors.push(au.name);
+    }
+    const lang = ed.languages?.[0]?.key?.split('/').pop();
+    return [
+      {
+        title: ed.title,
+        subtitle: ed.subtitle ?? null,
+        authors,
+        isbn,
+        cover_url: ed.covers?.[0] ? `https://covers.openlibrary.org/b/id/${ed.covers[0]}-M.jpg` : null,
+        publish_year: Number(/\d{4}/.exec(ed.publish_date ?? '')?.[0]) || null,
+        language: lang ? (OL_LANG[lang] ?? lang) : null,
+        page_count: ed.number_of_pages ?? null,
+        ol_key: ed.works?.[0]?.key ?? null,
+        source: 'openlibrary',
+        score: 1,
+      },
+    ];
+  }
+
+  // 2. Open Library search index.
+  for (const v of variants) {
+    const ol = await getJson<{ docs: OlDoc[] }>(`https://openlibrary.org/search.json?${new URLSearchParams({ isbn: v, limit: '1', fields: OL_FIELDS })}`);
+    if (ol?.docs.length) return ol.docs.map((d) => ({ ...fromOl(d), isbn, score: 1 }));
+  }
+
+  // 3. Google Books.
+  for (const v of variants) {
+    const gb = await getJson<{ items?: GbVolume[] }>(`https://www.googleapis.com/books/v1/volumes?q=isbn:${v}${gbAuth()}`);
+    if (gb?.items?.length) return gb.items.slice(0, 1).map((x) => ({ ...fromGb(x), isbn, score: 1 }));
+  }
+  return [];
 }
 
 export function scoreCandidate(read: { title: string; author?: string | null; language?: string | null }, c: Candidate): number {

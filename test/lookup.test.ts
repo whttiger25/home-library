@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { primaryAuthor } from '../src/shared/text';
-import { findCandidates, scoreCandidate } from '../src/worker/metadata';
+import { isbnVariants, primaryAuthor } from '../src/shared/text';
+import { findCandidates, lookupIsbn, scoreCandidate, takeSourceStatus } from '../src/worker/metadata';
 
 describe('primaryAuthor', () => {
   it('takes the author out of an author/illustrator credit', () => {
@@ -64,5 +64,39 @@ describe('findCandidates (with the book databases faked)', () => {
     });
     const c = await findCandidates({ title: 'Matilda', author: 'R. Dahl/Q. Blake', language: 'en' });
     expect(c[0]?.title).toBe('Matilda');
+  });
+});
+
+
+describe('ISBN lookup', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('knows both forms of an ISBN', () => {
+    expect(isbnVariants('082345410X')).toEqual(['082345410X', '9780823454105']);
+    expect(isbnVariants('978-0-8234-5410-5')).toEqual(['9780823454105', '082345410X']);
+    expect(isbnVariants('9791234567896')[0]).toBe('9791234567896');
+    expect(isbnVariants('nope')).toEqual([]);
+  });
+
+  it('finds a book via the Open Library edition record under the other ISBN form', async () => {
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.endsWith('/isbn/9780823454105.json'))
+        return new Response(JSON.stringify({ title: 'A Party for Florine', authors: [{ key: '/authors/OL1A' }], covers: [42], publish_date: '2024', works: [{ key: '/works/OL9W' }] }));
+      if (url.endsWith('/authors/OL1A.json')) return new Response(JSON.stringify({ name: 'Anne-Marie Nayberg' }));
+      return new Response('not found', { status: 404 });
+    });
+    const [c] = await lookupIsbn('082345410X');
+    expect(c).toMatchObject({ title: 'A Party for Florine', authors: ['Anne-Marie Nayberg'], isbn: '9780823454105', publish_year: 2024, ol_key: '/works/OL9W' });
+  });
+
+  it('reports when a database refuses, so the app can say why', async () => {
+    vi.stubGlobal('fetch', async (url: string) =>
+      url.includes('googleapis.com') ? new Response('slow down', { status: 429 }) : url.includes('search.json') ? new Response(JSON.stringify({ docs: [] })) : new Response('', { status: 404 }),
+    );
+    takeSourceStatus();
+    expect(await lookupIsbn('082345410X')).toEqual([]);
+    const s = takeSourceStatus();
+    expect(s['Google Books']).toMatch(/429/);
+    expect(s['Open Library']).toBe('ok'); // reachable, just doesn't have it
   });
 });
