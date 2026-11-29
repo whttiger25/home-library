@@ -118,7 +118,7 @@ Later updates are just `npm run deploy`. (The live app deploys automatically fro
 
 Set the `GUEST_PASSWORD` secret to give someone a read-only login. With it they can browse the library and bookcases, search (Find: search, series, authors), open book pages and "Show me", and export CSV. They can't scan or upload, review, edit/add/delete anything, change settings, or trigger anything that calls Claude or the book databases (Ask, lookups, comparisons, plans).
 
-This is enforced by the server: a view-only session is a signed "viewer" session, and every change (any non-GET request) and every outside lookup is refused with a 403, whatever the app shows. The app also hides those screens and buttons. Leave `GUEST_PASSWORD` unset to turn view-only logins off; delete it to revoke access for everyone using it (they'll be signed out on their next request once `SESSION_SECRET` changes, or after 90 days).
+This is enforced by the server: a view-only session is a signed "viewer" session, and every change (any non-GET request) and every outside lookup is refused with a 403, whatever the app shows. The app also hides those screens and buttons. Leave `GUEST_PASSWORD` unset to turn view-only logins off. Changing or deleting it stops *new* view-only sign-ins, but anyone already signed in stays signed in (up to 90 days); to sign everyone out at once, also change `SESSION_SECRET` (this signs the household out too).
 
 ## Using it
 
