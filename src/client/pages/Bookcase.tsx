@@ -159,6 +159,11 @@ export function Bookcase() {
               <span>
                 {new Date(p.created_at.replace(' ', 'T') + 'Z').toLocaleString()} · {p.scope === 'all' ? 'whole bookcase' : `shelf ${p.scope.join(', ')}`} · {p.status}
               </span>
+              {p.status === 'ready' && (
+                <Link className="button small" to={`/photos/${p.id}/compare`}>
+                  Compare models
+                </Link>
+              )}
               <button
                 className="danger small"
                 onClick={async () => {

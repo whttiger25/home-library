@@ -2,7 +2,10 @@
 import { cropBoxToPhoto, ownsBox } from '../shared/geometry';
 import type { Candidate } from '../shared/types';
 import { findOrCreateWork, linkPlacement, recomputePositions } from './books';
-import { AiNotConfiguredError, BudgetExceededError, callClaude, imageBlock } from './claude';
+import { AiNotConfiguredError, BudgetExceededError, callClaude, callClaudeDetailed, imageBlock } from './claude';
+import type { Reading } from '../shared/compare';
+import { isModelId } from '../shared/models';
+import { maybeFinishComparison } from './routes/compare';
 import { all, first, insertId, parseJson, run } from './db';
 import type { Env, Job } from './env';
 import { findCandidates } from './metadata';
@@ -20,6 +23,8 @@ export async function handleJob(env: Env, job: Job): Promise<void> {
       return matchPlacements(env, job.placementIds);
     case 'classify':
       return classifyWorks(env, job.workIds);
+    case 'compare_crop':
+      return compareCrop(env, job.runId, job.baseUrl);
   }
 }
 
@@ -38,7 +43,56 @@ export async function failJob(env: Env, job: Job, error: string): Promise<void> 
     for (const id of job.placementIds) {
       await sendToReview(env, id, `Lookup failed: ${error}`, []);
     }
+  } else if (job.type === 'compare_crop') {
+    await run(env.DB, "UPDATE comparison_runs SET status = 'failed', error = ? WHERE id = ?", error, job.runId);
+    const r = await first<{ comparison_id: number }>(env.DB, 'SELECT comparison_id FROM comparison_runs WHERE id = ?', job.runId);
+    if (r) await maybeFinishComparison(env, r.comparison_id);
   }
+}
+
+// ---------------------------------------------------------------- model comparison
+
+/** Read one shelf section with one model for a comparison. Results are stored, the catalog is untouched. */
+async function compareCrop(env: Env, runId: number, baseUrl: string): Promise<void> {
+  const r = await first<{
+    comparison_id: number; model: string; status: string; shelf_idx: number; key: string;
+    x: number; y: number; w: number; h: number; own_x0: number; own_x1: number; px_w: number; px_h: number;
+  }>(
+    env.DB,
+    `SELECT cr.comparison_id, cr.model, cr.status, c.shelf_idx, c.key, c.x, c.y, c.w, c.h, c.own_x0, c.own_x1, c.px_w, c.px_h
+       FROM comparison_runs cr JOIN photo_crops c ON c.id = cr.crop_id WHERE cr.id = ?`,
+    runId,
+  );
+  if (!r || r.status !== 'queued' || !isModelId(r.model)) return;
+  const prompt = readShelfPrompt(r.px_w, r.px_h);
+  const res = await callClaudeDetailed(env, {
+    purpose: 'read_shelf',
+    model: r.model,
+    usageLabel: 'compare',
+    schema: SpinesSchema,
+    system: prompt.system,
+    content: [await imageBlock(env, baseUrl, r.key), { type: 'text', text: prompt.text }],
+    effort: 'high',
+    maxTokens: 32000,
+  });
+  const readings: Reading[] = [];
+  for (const s of res.data.spines) {
+    if (s.w <= 0 || s.h <= 0) continue;
+    const bbox = cropBoxToPhoto(s, r, r.px_w, r.px_h);
+    if (!ownsBox(bbox, r)) continue;
+    readings.push({ shelf: r.shelf_idx, bbox, title: s.title, author: s.author, confidence: s.confidence, is_book: s.is_book });
+  }
+  await run(
+    env.DB,
+    "UPDATE comparison_runs SET status = 'done', spines = ?, input_tokens = ?, output_tokens = ?, cost_usd = ?, ms = ?, error = NULL WHERE id = ?",
+    JSON.stringify(readings),
+    res.inputTokens,
+    res.outputTokens,
+    res.costUsd,
+    res.ms,
+    runId,
+  );
+  await maybeFinishComparison(env, r.comparison_id);
 }
 
 // ---------------------------------------------------------------- read

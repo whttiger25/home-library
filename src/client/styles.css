@@ -549,3 +549,54 @@ td select {
   width: auto;
   padding-right: 28px;
 }
+
+.shelf-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.shelf-picker button {
+  width: 44px;
+  padding: 0;
+  font-weight: 600;
+}
+.shelf-picker button.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+table.compare th {
+  text-align: right;
+  font-size: 0.85rem;
+  padding: 4px 0 4px 12px;
+  white-space: nowrap;
+}
+table.compare td.best {
+  font-weight: 700;
+  color: var(--accent);
+}
+.diff-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.diff-list li {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+}
+table.compare td {
+  font-size: 0.85rem;
+  vertical-align: top;
+}
+table.compare td:first-child {
+  min-width: 96px;
+}
+table.compare td.num {
+  padding-left: 10px;
+}

@@ -32,10 +32,14 @@ function reply(body) {
   if (system.includes('read book spines')) {
     const w = W / 6;
     const spine = (i, o) => ({ x: i * w + 5, y: 0.05 * H, w: w - 10, h: 0.9 * H, is_book: true, series: '', language: 'en', notes: '', ...o });
+    // Each model reads a little differently, so comparisons have something to show:
+    // Haiku misreads Matilda (confidently) and misses Spot; Sonnet is unsure about Spot.
+    const haiku = body.model === 'claude-haiku-5-5';
+    const sonnet = body.model === 'claude-sonnet-5-5';
     return {
       spines: [
-        spine(0, { spine_text: 'MATILDA ROALD DAHL', title: 'Matilda', author: 'Roald Dahl', confidence: 'high' }),
-        spine(1, { spine_text: '¿DÓNDE ESTÁ SPOT? ERIC HILL', title: '¿Dónde está Spot?', author: 'Eric Hill', language: 'es', confidence: 'high' }),
+        spine(0, { spine_text: 'MATILDA ROALD DAHL', title: haiku ? 'Matlock' : 'Matilda', author: 'Roald Dahl', confidence: 'high' }),
+        ...(haiku ? [] : [spine(1, { spine_text: '¿DÓNDE ESTÁ SPOT? ERIC HILL', title: '¿Dónde está Spot?', author: 'Eric Hill', language: 'es', confidence: sonnet ? 'medium' : 'high' })]),
         spine(2, { spine_text: 'THOMAS', title: 'Thomas the Tank Engine', author: '', series: 'Thomas & Friends', confidence: 'medium' }),
         spine(3, { spine_text: '', title: '', author: '', confidence: 'low', notes: 'spine blank' }),
         spine(4, { spine_text: '', title: '', author: '', confidence: 'high', is_book: false, notes: 'storage box' }),

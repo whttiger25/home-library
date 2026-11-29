@@ -14,6 +14,7 @@ This is **Phase 1 (Catalog)** of the plan in the PRD. Phase 2 (search & locate) 
 - **Catalog:** browse and filter by room, bookcase or language; book pages show the location with the spine highlighted on the photo (tap to zoom), plus optional fields (read status, rating, notes, tags, owner, loaned to, condition, value, wishlist). Export everything to CSV.
 - **Rescans:** photographing a bookcase again updates it. Books seen again keep their notes and ratings; books no longer seen drop off the shelf. Deleting a photo undoes what it changed.
 - **Models per task:** Settings › AI models picks Opus 5.5, Sonnet 5.5 or Haiku 5.5 for each job (reading spines, finding shelves, cover photos, classifying, understanding descriptions). Changes apply immediately, no redeploy.
+- **Model comparison:** on any finished photo (Bookcase › Photos › Compare models), re-read its shelves with Opus, Sonnet and Haiku side by side. Each is scored against your reviewed catalog (correct, confidently wrong, missed, cost, time), with the spines where they disagree. The catalog is not changed; costs show up as "Model comparison" in Settings.
 - **Costs:** every Claude call is logged with its cost and model. Settings shows spend this month, with an alert level and a hard cap ($5 / $10 by default).
 - **Backups:** a weekly scheduled job saves the whole catalog as JSON in R2 (last 8 kept). D1 Time Travel can also restore the database to any point in the last 7 days.
 
@@ -85,7 +86,7 @@ npm run deploy
 
 The app will be at `https://home-library.<your-subdomain>.workers.dev`. On the iPhone, open it in Safari → Share → **Add to Home Screen**.
 
-Later updates are just `npm run deploy`.
+Later updates are just `npm run deploy`. (The live app deploys automatically from `main` through Cloudflare Workers Builds. A change that adds a migration needs `npm run db:migrate:remote` first.)
 
 ## Using it
 

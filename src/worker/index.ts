@@ -9,6 +9,7 @@ import type { Env, Job } from './env';
 import { setGoogleBooksKey } from './metadata';
 import { failJob, handleJob, isPermanent } from './pipeline';
 import { books } from './routes/books';
+import { compare } from './routes/compare';
 import { library } from './routes/library';
 import { review } from './routes/review';
 import { scan } from './routes/scan';
@@ -137,10 +138,11 @@ app.route('/', library);
 app.route('/', scan);
 app.route('/', review);
 app.route('/', books);
+app.route('/', compare);
 
 // ---------- weekly backup (Cron Trigger) ----------
 
-const BACKUP_TABLES = ['rooms', 'bookcases', 'shelves', 'photos', 'photo_crops', 'works', 'copies', 'placements', 'review_items', 'settings', 'ai_usage'];
+const BACKUP_TABLES = ['rooms', 'bookcases', 'shelves', 'photos', 'photo_crops', 'works', 'copies', 'placements', 'review_items', 'settings', 'ai_usage', 'comparisons', 'comparison_runs'];
 const BACKUPS_KEPT = 8;
 
 export async function backup(env: Env): Promise<string> {

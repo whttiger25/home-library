@@ -72,25 +72,41 @@ export async function imageBlock(env: Env, baseUrl: string, key: string): Promis
   return { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: btoa(bin) } };
 }
 
-export async function callClaude<S extends z.ZodType>(
-  env: Env,
-  opts: {
-    purpose: TaskId;
-    /** Force a specific model (e.g. for model comparisons); otherwise the task's configured model. */
-    model?: ModelId;
-    schema: S;
-    system: string;
-    content: ContentBlock[];
-    effort?: 'low' | 'medium' | 'high';
-    maxTokens?: number;
-  },
-): Promise<z.infer<S>> {
+export interface ClaudeCallOptions<S extends z.ZodType> {
+  purpose: TaskId;
+  /** Force a specific model (e.g. for model comparisons); otherwise the task's configured model. */
+  model?: ModelId;
+  /** Label for the usage log, if different from the purpose (e.g. comparison runs). */
+  usageLabel?: string;
+  schema: S;
+  system: string;
+  content: ContentBlock[];
+  effort?: 'low' | 'medium' | 'high';
+  maxTokens?: number;
+}
+
+export interface ClaudeCallResult<T> {
+  data: T;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  ms: number;
+}
+
+export async function callClaude<S extends z.ZodType>(env: Env, opts: ClaudeCallOptions<S>): Promise<z.infer<S>> {
+  return (await callClaudeDetailed(env, opts)).data;
+}
+
+/** Same as callClaude, but also reports the model that answered, tokens, cost and time taken. */
+export async function callClaudeDetailed<S extends z.ZodType>(env: Env, opts: ClaudeCallOptions<S>): Promise<ClaudeCallResult<z.infer<S>>> {
   if (!env.ANTHROPIC_API_KEY) throw new AiNotConfiguredError();
   const budget = await getBudget(env);
   if (budget.spent >= budget.cap) throw new BudgetExceededError(budget.spent, budget.cap);
 
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 2, ...(env.ANTHROPIC_BASE_URL ? { baseURL: env.ANTHROPIC_BASE_URL } : {}) });
   const model = opts.model ?? (await getTaskModels(env))[opts.purpose];
+  const started = Date.now();
   // Streaming keeps long requests (large max_tokens) within the SDK's HTTP timeout rules.
   const stream = client.beta.messages.stream({
     model,
@@ -103,17 +119,19 @@ export async function callClaude<S extends z.ZodType>(
     output_config: { effort: opts.effort ?? 'medium', format: betaZodOutputFormat(opts.schema) },
   });
   const response = await stream.finalMessage();
+  const ms = Date.now() - started;
 
   const served = response.model || model;
+  const cost = costUsd(served, response.usage);
   await run(
     env.DB,
     'INSERT INTO ai_usage (purpose, model, input_tokens, output_tokens, cache_read_tokens, cost_usd) VALUES (?, ?, ?, ?, ?, ?)',
-    opts.purpose,
+    opts.usageLabel ?? opts.purpose,
     served,
     response.usage.input_tokens,
     response.usage.output_tokens,
     response.usage.cache_read_input_tokens ?? 0,
-    costUsd(served, response.usage),
+    cost,
   );
 
   if (response.stop_reason === 'refusal') throw new ClaudeOutputError(`Claude declined the ${opts.purpose} request`);
@@ -127,5 +145,12 @@ export async function callClaude<S extends z.ZodType>(
   }
   const parsed = opts.schema.safeParse(json);
   if (!parsed.success) throw new ClaudeOutputError(`Claude's ${opts.purpose} output didn't match the expected shape`);
-  return parsed.data as z.infer<S>;
+  return {
+    data: parsed.data as z.infer<S>,
+    model: served,
+    inputTokens: response.usage.input_tokens,
+    outputTokens: response.usage.output_tokens,
+    costUsd: cost,
+    ms,
+  };
 }

@@ -163,19 +163,16 @@ export function Scan() {
                 <input type="radio" checked={target.whole} onChange={() => setTarget({ ...target, whole: true, shelves: [] })} /> Whole bookcase
               </label>
               <label className="row">
-                <input type="radio" checked={!target.whole} onChange={() => setTarget({ ...target, whole: false, shelves: target.shelves.length ? target.shelves : [1] })} /> Shelf
-                <input
-                  className="narrow"
-                  inputMode="numeric"
-                  disabled={target.whole}
-                  value={target.shelves.join(', ')}
-                  onChange={(e) =>
-                    setTarget({ ...target, shelves: e.target.value.split(/[^0-9]+/).filter(Boolean).map(Number).filter((n) => n >= 1) })
-                  }
-                />
-                <span className="muted small">(1 = top)</span>
+                <input type="radio" checked={!target.whole} onChange={() => setTarget({ ...target, whole: false, shelves: target.shelves.length ? target.shelves : [1] })} /> Some shelves
               </label>
             </div>
+            {!target.whole && (
+              <ShelfPicker
+                selected={target.shelves}
+                known={room?.bookcases.find((b) => b.id === target.bookcase_id)?.shelf_count ?? 0}
+                onChange={(shelves) => setTarget({ ...target, shelves })}
+              />
+            )}
             <div className="row">
               <button className="primary" disabled={!target.room_name.trim() || !target.bookcase_name.trim() || (!target.whole && target.shelves.length === 0)} onClick={go}>
                 Upload and read
@@ -188,6 +185,31 @@ export function Scan() {
       </section>
 
       <Progress />
+    </div>
+  );
+}
+
+/** Tap shelves on and off (no typing, so it works with any phone keyboard). 1 = top shelf. */
+function ShelfPicker({ selected, known, onChange }: { selected: number[]; known: number; onChange: (s: number[]) => void }) {
+  const [extra, setExtra] = useState(0);
+  const count = Math.min(12, Math.max(6, known, ...selected) + extra);
+  const toggle = (n: number) =>
+    onChange(selected.includes(n) ? selected.filter((s) => s !== n) : [...selected, n].sort((a, b) => a - b));
+  return (
+    <div className="stack">
+      <span className="muted small">Which shelves are in the photo? (1 = top)</span>
+      <div className="shelf-picker">
+        {Array.from({ length: count }, (_, i) => i + 1).map((n) => (
+          <button key={n} type="button" className={selected.includes(n) ? 'on' : ''} aria-pressed={selected.includes(n)} onClick={() => toggle(n)}>
+            {n}
+          </button>
+        ))}
+        {count < 12 && (
+          <button type="button" aria-label="Show more shelves" onClick={() => setExtra(extra + 1)}>
+            +
+          </button>
+        )}
+      </div>
     </div>
   );
 }

@@ -115,6 +115,27 @@ const md = await call(`/books/${matilda.copy_id}`);
 check(md.copy.notes === 'Signed copy' && md.copy.rating === 5, 'edits saved');
 check(md.work.age_band === 'picture' || md.work.classified === 1, 'classified');
 
+console.log('model comparison');
+const est = await call(`/photos/${a.id}/compare/estimate`);
+check(est.crops === 2 && est.perModel['claude-haiku-5-5'] < est.perModel['claude-opus-5-5'], `estimate for ${est.crops} sections: Opus about $${est.perModel['claude-opus-5-5'].toFixed(3)}`);
+const catalogBefore = (await call('/books')).books.length;
+const { id: cmpId } = await call(`/photos/${a.id}/compare`, { method: 'POST', json: { models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] } });
+let cmp;
+for (let i = 0; i < 60; i++) {
+  cmp = await call(`/comparisons/${cmpId}`);
+  if (cmp.comparison.status === 'done') break;
+  await sleep(500);
+}
+check(cmp.comparison.status === 'done', 'comparison finished');
+const sc = Object.fromEntries(cmp.scores.map((s) => [s.model, s]));
+check(sc['claude-opus-5-5'].known === 6 && sc['claude-opus-5-5'].correct >= 4, `Opus: ${sc['claude-opus-5-5'].correct}/${sc['claude-opus-5-5'].known} correct`);
+check(sc['claude-haiku-5-5'].wrongButSure === 2 && sc['claude-haiku-5-5'].missed >= 2, `Haiku: ${sc['claude-haiku-5-5'].wrongButSure} confidently wrong, ${sc['claude-haiku-5-5'].missed} missed`);
+check(sc['claude-sonnet-5-5'].high < sc['claude-opus-5-5'].high, 'Sonnet less confident on Spot');
+check(cmp.rows.some((r) => r.answer === 'Matilda' && r.byModel['claude-haiku-5-5']?.title === 'Matlock'), 'difference rows show the misreading');
+check((await call('/books')).books.length === catalogBefore, 'catalog unchanged by the comparison');
+check((await call(`/photos/${a.id}/comparisons`)).comparisons.length === 1, 'comparison listed for the photo');
+check((await call('/usage')).byPurpose.some((r) => r.purpose === 'compare'), 'comparison costs logged separately');
+
 console.log('rescan shelf 1 only (no duplicates, notes kept)');
 const b = await scanPhoto("Bookcase #1 Hannah's room, shelf 1");
 check(b.photo.status === 'ready', 'rescan ready');

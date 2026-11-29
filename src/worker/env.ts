@@ -22,4 +22,5 @@ export interface Env {
 export type Job =
   | { type: 'read_crop'; cropId: number; baseUrl: string }
   | { type: 'match'; placementIds: number[] }
-  | { type: 'classify'; workIds: number[] };
+  | { type: 'classify'; workIds: number[] }
+  | { type: 'compare_crop'; runId: number; baseUrl: string };

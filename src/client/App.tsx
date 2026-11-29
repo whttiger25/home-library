@@ -6,6 +6,7 @@ import { AddBook } from './pages/AddBook';
 import { BookDetail } from './pages/BookDetail';
 import { Bookcase } from './pages/Bookcase';
 import { Books } from './pages/Books';
+import { Compare } from './pages/Compare';
 import { Library } from './pages/Library';
 import { Login } from './pages/Login';
 import { Review } from './pages/Review';
@@ -63,6 +64,7 @@ export function App() {
             <Route path="/books/add" element={<AddBook />} />
             <Route path="/books/:id" element={<BookDetail />} />
             <Route path="/bookcases/:id" element={<Bookcase />} />
+            <Route path="/photos/:id/compare" element={<Compare />} />
             <Route path="/settings" element={<Settings me={me} onChange={refresh} />} />
           </Routes>
         </main>

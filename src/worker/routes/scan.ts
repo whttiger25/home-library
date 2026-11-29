@@ -233,6 +233,8 @@ scan.delete('/photos/:id', async (c) => {
   const copies = await all<{ copy_id: number }>(db, 'SELECT DISTINCT copy_id FROM placements WHERE photo_id = ? AND copy_id IS NOT NULL', id);
   const shelves = await all<{ shelf_id: number }>(db, 'SELECT DISTINCT shelf_id FROM placements WHERE photo_id = ? OR retired_by_photo = ?', id, id);
   await db.batch([
+    db.prepare('DELETE FROM comparison_runs WHERE comparison_id IN (SELECT id FROM comparisons WHERE photo_id = ?)').bind(id),
+    db.prepare('DELETE FROM comparisons WHERE photo_id = ?').bind(id),
     db.prepare('DELETE FROM review_items WHERE photo_id = ?').bind(id),
     db.prepare('DELETE FROM placements WHERE photo_id = ? AND crop_id IS NOT NULL').bind(id),
     // Hand-added books only borrowed this photo for their highlight; keep them, drop the marker.
