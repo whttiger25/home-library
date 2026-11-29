@@ -1,5 +1,5 @@
 // Book metadata lookups: Open Library first, Google Books as a fallback (and for Spanish titles).
-import { authorSimilarity, cleanIsbn, titleSimilarity } from '../shared/text';
+import { authorSimilarity, cleanIsbn, isSpinOff, primaryAuthor, titleSimilarity } from '../shared/text';
 import type { Candidate } from '../shared/types';
 
 const UA = { 'User-Agent': 'home-library-app/0.1 (personal home library catalog)' };
@@ -48,14 +48,19 @@ function fromOl(d: OlDoc, preferLang?: string): Candidate {
   };
 }
 
+/**
+ * Open Library: title + main author first; if that finds nothing, title alone. Ten results, not
+ * five: for popular books the original is often crowded out by sticker and activity editions.
+ */
 export async function olSearch(title: string, author?: string, lang?: string): Promise<Candidate[]> {
-  const p = new URLSearchParams({ title, limit: '5', fields: OL_FIELDS });
-  if (author) p.set('author', author);
-  let r = await getJson<{ docs: OlDoc[] }>(`https://openlibrary.org/search.json?${p}`);
-  if ((!r || r.docs.length === 0) && author) {
-    r = await getJson<{ docs: OlDoc[] }>(`https://openlibrary.org/search.json?${new URLSearchParams({ q: title, limit: '5', fields: OL_FIELDS })}`);
+  const attempts: Record<string, string>[] = [];
+  if (author) attempts.push({ title, author });
+  attempts.push({ title });
+  for (const a of attempts) {
+    const r = await getJson<{ docs: OlDoc[] }>(`https://openlibrary.org/search.json?${new URLSearchParams({ ...a, limit: '10', fields: OL_FIELDS })}`);
+    if (r && r.docs.length) return r.docs.map((d) => fromOl(d, lang));
   }
-  return (r?.docs ?? []).map((d) => fromOl(d, lang));
+  return [];
 }
 
 interface GbVolume {
@@ -99,11 +104,14 @@ export function setGoogleBooksKey(key: string | undefined) {
 const gbAuth = () => (gbKey ? `&key=${encodeURIComponent(gbKey)}` : '');
 
 export async function gbSearch(title: string, author?: string, lang?: string): Promise<Candidate[]> {
-  const q = [`intitle:${title}`, author ? `inauthor:${author}` : ''].filter(Boolean).join(' ');
-  const p = new URLSearchParams({ q, maxResults: '5', printType: 'books' });
-  if (lang) p.set('langRestrict', lang);
-  const r = await getJson<{ items?: GbVolume[] }>(`https://www.googleapis.com/books/v1/volumes?${p}${gbAuth()}`);
-  return (r?.items ?? []).map(fromGb);
+  for (const withAuthor of author ? [true, false] : [false]) {
+    const q = [`intitle:${title}`, withAuthor ? `inauthor:${author}` : ''].filter(Boolean).join(' ');
+    const p = new URLSearchParams({ q, maxResults: '10', printType: 'books' });
+    if (lang) p.set('langRestrict', lang);
+    const r = await getJson<{ items?: GbVolume[] }>(`https://www.googleapis.com/books/v1/volumes?${p}${gbAuth()}`);
+    if (r?.items?.length) return r.items.map(fromGb);
+  }
+  return [];
 }
 
 export async function lookupIsbn(raw: string): Promise<Candidate[]> {
@@ -123,13 +131,15 @@ export function scoreCandidate(read: { title: string; author?: string | null; la
   const a = authorSimilarity(read.author, c.authors);
   let s = 0.75 * t + 0.25 * a;
   if (read.language && c.language && read.language !== c.language) s -= 0.05;
+  if (isSpinOff(c.title, read.title)) s -= 0.2; // "Sticker Activity Book" is not the book on the shelf
   return Math.max(0, Math.min(1, s));
 }
 
 /** Search both sources as needed and return the best few candidates, scored and de-duplicated. */
 export async function findCandidates(read: { title: string; author?: string | null; language?: string | null }): Promise<Candidate[]> {
   if (!read.title.trim()) return [];
-  const author = read.author?.trim() || undefined;
+  // Search with one author name; score against the full credit (it contains every surname).
+  const author = primaryAuthor(read.author) || undefined;
   const lang = read.language || undefined;
   let all = (await olSearch(read.title, author, lang)).map((c) => ({ ...c, score: scoreCandidate(read, c) }));
   const best = Math.max(0, ...all.map((c) => c.score ?? 0));

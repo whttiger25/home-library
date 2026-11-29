@@ -98,6 +98,21 @@ review.post('/review/:id/resolve', async (c) => {
   return c.json({ ok: true, copy_id: copyId, work_id: w.id });
 });
 
+/** Search the book databases again for every open review item that has a readable title. */
+review.post('/review/relookup', async (c) => {
+  const rows = await all<{ id: number }>(
+    c.env.DB,
+    `SELECT ri.id FROM review_items ri JOIN placements p ON p.id = ri.placement_id
+      WHERE ri.state = 'open' AND p.current = 1 AND p.match_state = 'review' AND TRIM(COALESCE(p.read_title, '')) != ''
+      ORDER BY ri.id`,
+  );
+  const ids = rows.map((r) => r.id);
+  const batches = [];
+  for (let i = 0; i < ids.length; i += 6) batches.push({ body: { type: 'relookup' as const, reviewIds: ids.slice(i, i + 6) } });
+  for (let i = 0; i < batches.length; i += 100) await c.env.JOBS.sendBatch(batches.slice(i, i + 100));
+  return c.json({ queued: ids.length });
+});
+
 // ---------- lookups (used by review fallbacks and manual add) ----------
 
 review.post('/lookup/isbn', async (c) => {

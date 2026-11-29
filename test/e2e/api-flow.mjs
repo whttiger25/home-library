@@ -287,4 +287,12 @@ shelf3 = (await call(`/bookcases/${case3.id}`)).shelves[0].items;
 check(shelf3.map((i) => i.title).join('|') === order.join('|'), 'right part untouched; still 7 books in order');
 check((await call('/catalog')).books.filter((x) => x.title === 'Coraline').length === 1, 'no duplicates after the rescan');
 
+console.log('review: look up again');
+const openBefore = (await call('/review')).items.length;
+const rl = await call('/review/relookup', { method: 'POST' });
+check(rl.queued >= 1 && rl.queued <= openBefore, `queued ${rl.queued} of ${openBefore} unsure books for a fresh lookup`);
+await sleep(3000);
+const reviewAfter = await call('/review');
+check(reviewAfter.items.length <= openBefore && reviewAfter.items.every((i) => Array.isArray(i.candidates)), 'queue still consistent after re-lookup');
+
 console.log('\nALL CHECKS PASSED');

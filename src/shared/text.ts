@@ -90,3 +90,24 @@ function isValidIsbn10(d: string): boolean {
   for (let i = 0; i < 10; i++) sum += (d[i] === 'X' ? 10 : Number(d[i])) * (10 - i);
   return sum % 11 === 0;
 }
+
+/**
+ * The main author from a spine credit. Picture-book spines often print author and illustrator
+ * together ("Donaldson/Scheffler", "Julia Donaldson & Axel Scheffler", "by X, illustrated by Y");
+ * book databases only find the book when given one name.
+ */
+export function primaryAuthor(credit: string | null | undefined): string {
+  const first = (credit ?? '')
+    .replace(/^\s*(by|de|por)\s+/i, '')
+    .split(/\s*(?:\/|&|;|,|\+|\band\b|\by\b|\bwith\b|\billustrated by\b|\bill\.|\bilustraciones de\b)\s*/i)
+    .map((x) => x.trim())
+    .find(Boolean);
+  return first ?? '';
+}
+
+const SPIN_OFF = /\b(sticker|stickers|activity|activities|colou?ring|make and do|puzzle|jigsaw|workbook|annual|poster|calendar|teacher'?s guide|study guide|play ?set|press-out)\b/i;
+
+/** True when a database title looks like a spin-off product (sticker book etc.) that the spine didn't mention. */
+export function isSpinOff(candidateTitle: string, readTitle: string): boolean {
+  return SPIN_OFF.test(candidateTitle) && !SPIN_OFF.test(readTitle);
+}

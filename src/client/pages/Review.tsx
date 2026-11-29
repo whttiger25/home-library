@@ -36,6 +36,7 @@ export function Review({ onChange }: { onChange: () => void }) {
   const [extra, setExtra] = useState<{ candidates: Candidate[]; note?: string } | null>(null);
   const [showFallback, setShowFallback] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [relook, setRelook] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function load(keepIndex = true) {
@@ -88,6 +89,28 @@ export function Review({ onChange }: { onChange: () => void }) {
           Deeper look ({counts.deeper ?? 0})
         </button>
       </div>
+      {tab === 'open' && (items?.length ?? 0) > 0 && (
+        <div className="row between small">
+          <span className="muted">{relook ?? 'Book databases missed some? Search them again for every unsure book.'}</span>
+          <button
+            disabled={relook !== null}
+            onClick={async () => {
+              const r = await api<{ queued: number }>('/review/relookup', { method: 'POST' });
+              setRelook(`Looking up ${r.queued} book${r.queued === 1 ? '' : 's'} again…`);
+              // Results arrive in the background; refresh a few times as they come in.
+              for (const wait of [8000, 15000, 25000, 40000]) {
+                await new Promise((res) => setTimeout(res, wait));
+                await load();
+                onChange();
+                reloadCatalog();
+              }
+              setRelook('Done. Books that now match clearly were added.');
+            }}
+          >
+            Look up again
+          </button>
+        </div>
+      )}
       {tab === 'deeper' && (
         <p className="muted small">Pull these books off the shelf and identify each one by cover photo, barcode or ISBN. They’re in shelf order.</p>
       )}

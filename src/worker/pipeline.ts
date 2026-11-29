@@ -26,6 +26,43 @@ export async function handleJob(env: Env, job: Job): Promise<void> {
       return classifyWorks(env, job.workIds);
     case 'compare_crop':
       return compareCrop(env, job.runId, job.baseUrl);
+    case 'relookup':
+      return relookup(env, job.reviewIds);
+  }
+}
+
+/**
+ * Search the book databases again for open review items (e.g. after the lookup improved).
+ * Clearly read spines that now match well are added and leave the queue; the rest get fresh
+ * suggestions.
+ */
+async function relookup(env: Env, reviewIds: number[]): Promise<void> {
+  const newWorks: number[] = [];
+  for (const rid of reviewIds) {
+    const item = await first<{
+      id: number; state: string; placement_id: number; confidence: string; match_state: string; current: number;
+      read_title: string | null; read_author: string | null; read_language: string | null; read_notes: string | null;
+    }>(
+      env.DB,
+      `SELECT ri.id, ri.state, ri.placement_id, p.confidence, p.match_state, p.current, p.read_title, p.read_author, p.read_language, p.read_notes
+         FROM review_items ri JOIN placements p ON p.id = ri.placement_id WHERE ri.id = ?`,
+      rid,
+    );
+    if (!item || item.state === 'resolved' || item.match_state !== 'review' || !item.current || !item.read_title?.trim()) continue;
+    const candidates = await findCandidates({ title: item.read_title, author: item.read_author, language: item.read_language });
+    const best = candidates[0];
+    if (item.confidence === 'high' && best && (best.score ?? 0) >= AUTO_ACCEPT_SCORE) {
+      const read = readAsCandidate(item);
+      const w = await findOrCreateWork(env.DB, { ...best, series: best.series ?? read.series, language: item.read_language ?? best.language });
+      await linkPlacement(env.DB, item.placement_id, w.id);
+      await run(env.DB, "UPDATE review_items SET state = 'resolved', resolution = ?, resolved_at = datetime('now') WHERE id = ?", `matched on re-lookup: ${best.title}`, rid);
+      if (w.created) newWorks.push(w.id);
+    } else {
+      await run(env.DB, 'UPDATE review_items SET candidates = ? WHERE id = ?', JSON.stringify([readAsCandidate(item), ...candidates].slice(0, 4)), rid);
+    }
+  }
+  for (let i = 0; i < newWorks.length; i += CLASSIFY_BATCH) {
+    await env.JOBS.send({ type: 'classify', workIds: newWorks.slice(i, i + CLASSIFY_BATCH) });
   }
 }
 
