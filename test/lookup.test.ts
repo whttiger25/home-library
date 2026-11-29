@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isbnVariants, primaryAuthor } from '../src/shared/text';
-import { findCandidates, lookupIsbn, scoreCandidate, takeSourceStatus } from '../src/worker/metadata';
+import { findCandidates, lookupIsbn, scoreCandidate, shouldAutoAccept, takeSourceStatus } from '../src/worker/metadata';
 
 describe('primaryAuthor', () => {
   it('takes the author out of an author/illustrator credit', () => {
@@ -115,5 +115,27 @@ describe('titles with subtitles', () => {
     const spine = { title: 'Magic Tree House: Dinosaurs Before Dark', author: 'Osborne', language: 'en' };
     const seriesOnly = { title: 'Magic Tree House', authors: ['Mary Pope Osborne'], source: 'openlibrary' as const };
     expect(scoreCandidate(spine, seriesOnly)).toBeLessThan(0.85);
+  });
+});
+
+
+describe('when to add a book without asking', () => {
+  const turtle = { title: 'Sea Turtle in a Tangle', authors: ['Cherilyn Chin', 'Tracy Nishimura Bishop'], source: 'openlibrary' as const, score: 0.97 };
+  it('accepts a medium-confidence spine when title and author both agree with the database', () => {
+    expect(shouldAutoAccept('medium', { title: 'Sea Turtle in a Tangle', author: 'Chin' }, turtle)).toBe(true);
+  });
+  it('keeps it in review without an author on the spine, or if the author disagrees', () => {
+    expect(shouldAutoAccept('medium', { title: 'Sea Turtle in a Tangle', author: '' }, turtle)).toBe(false);
+    expect(shouldAutoAccept('medium', { title: 'Sea Turtle in a Tangle', author: 'Smith' }, turtle)).toBe(false);
+  });
+  it('keeps it in review when the title is only close', () => {
+    expect(shouldAutoAccept('medium', { title: 'Sea Turtles in Tangles', author: 'Chin' }, turtle)).toBe(false);
+  });
+  it('never auto-adds a low-confidence reading', () => {
+    expect(shouldAutoAccept('low', { title: 'Sea Turtle in a Tangle', author: 'Chin' }, turtle)).toBe(false);
+  });
+  it('still auto-adds confident readings with a close match', () => {
+    expect(shouldAutoAccept('high', { title: 'Sea Turtle in a Tangle', author: '' }, { ...turtle, score: 0.86 })).toBe(true);
+    expect(shouldAutoAccept('high', { title: 'Sea Turtle in a Tangle', author: '' }, { ...turtle, score: 0.8 })).toBe(false);
   });
 });

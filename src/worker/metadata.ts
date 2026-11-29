@@ -238,3 +238,25 @@ export async function findCandidates(read: { title: string; author?: string | nu
   }
   return out;
 }
+
+export const AUTO_ACCEPT_SCORE = 0.85;
+
+/**
+ * Add a book without asking? Yes when the spine was read confidently and the best database match
+ * is close; or when the reading was only medium-confidence but the database independently agrees
+ * on both an almost exact title *and* the author printed on the spine. Low-confidence readings
+ * always go to review.
+ */
+export function shouldAutoAccept(
+  confidence: string,
+  read: { title: string; author?: string | null },
+  best: Candidate | undefined,
+): boolean {
+  if (!best) return false;
+  const score = best.score ?? 0;
+  if (confidence === 'high') return score >= AUTO_ACCEPT_SCORE;
+  if (confidence !== 'medium' || !read.author?.trim()) return false;
+  const full = best.subtitle ? `${best.title}: ${best.subtitle}` : best.title;
+  const title = Math.max(titleSimilarity(read.title, best.title), titleSimilarity(read.title, full));
+  return title >= 0.95 && authorSimilarity(read.author, best.authors) === 1 && !isSpinOff(best.title, read.title);
+}

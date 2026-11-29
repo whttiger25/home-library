@@ -9,12 +9,11 @@ import { isModelId } from '../shared/models';
 import { maybeFinishComparison } from './routes/compare';
 import { all, first, insertId, parseJson, run } from './db';
 import type { Env, Job } from './env';
-import { findCandidates } from './metadata';
+import { findCandidates, shouldAutoAccept } from './metadata';
 import { ClassifySchema, SpinesSchema, classifyPrompt, readShelfPrompt } from './prompts';
 
 const MATCH_BATCH = 6; // keeps each job well under the Worker subrequest limit
 const CLASSIFY_BATCH = 20;
-const AUTO_ACCEPT_SCORE = 0.85;
 
 export async function handleJob(env: Env, job: Job): Promise<void> {
   switch (job.type) {
@@ -51,7 +50,7 @@ async function relookup(env: Env, reviewIds: number[]): Promise<void> {
     if (!item || item.state === 'resolved' || item.match_state !== 'review' || !item.current || !item.read_title?.trim()) continue;
     const candidates = await findCandidates({ title: item.read_title, author: item.read_author, language: item.read_language });
     const best = candidates[0];
-    if (item.confidence === 'high' && best && (best.score ?? 0) >= AUTO_ACCEPT_SCORE) {
+    if (best && shouldAutoAccept(item.confidence, { title: item.read_title, author: item.read_author }, best)) {
       const read = readAsCandidate(item);
       const w = await findOrCreateWork(env.DB, { ...best, series: best.series ?? read.series, language: item.read_language ?? best.language });
       await linkPlacement(env.DB, item.placement_id, w.id);
@@ -312,7 +311,7 @@ async function matchPlacements(env: Env, placementIds: number[]): Promise<void> 
     const best = candidates[0];
     const read = readAsCandidate(p);
 
-    if (p.confidence === 'high' && best && (best.score ?? 0) >= AUTO_ACCEPT_SCORE) {
+    if (best && shouldAutoAccept(p.confidence, { title, author: p.read_author }, best)) {
       // Keep the series Claude read from the spine if the database lacks it.
       const w = await findOrCreateWork(env.DB, { ...best, series: best.series ?? read.series, language: p.read_language ?? best.language });
       await linkPlacement(env.DB, id, w.id);
