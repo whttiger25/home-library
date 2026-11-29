@@ -16,8 +16,8 @@
     {
       "binding": "DB",
       "database_name": "home-library",
-      // Replace with the id printed by: npx wrangler d1 create home-library
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      // Created with: npx wrangler d1 create home-library
+      "database_id": "4943ffa1-4b68-49cd-ae16-1e21b4147832",
       "migrations_dir": "migrations"
     }
   ],
