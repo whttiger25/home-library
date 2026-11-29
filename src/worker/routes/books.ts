@@ -242,9 +242,11 @@ function csvCell(v: unknown): string {
 }
 
 books.get('/export.csv', async (c) => {
+  const giveaway = c.req.query('giveaway') === '1';
   const rows = await all<ListRow & Record<string, unknown>>(
     c.env.DB,
-    `${LIST_SQL.replace('w.cover_url, c.status,', 'w.cover_url, c.status, w.isbn, w.publish_year, w.themes, c.read_status, c.rating, c.notes, c.owner, c.loaned_to,')} ORDER BY r.name, b.name, s.idx, p.position`,
+    `${LIST_SQL.replace('w.cover_url, c.status,', 'w.cover_url, c.status, w.isbn, w.publish_year, w.themes, c.read_status, c.rating, c.notes, c.owner, c.loaned_to,')}
+     ${giveaway ? "WHERE c.giveaway = 'give' AND c.status != 'given_away'" : ''} ORDER BY r.name, b.name, s.idx, p.position`,
   );
   const header = ['title', 'authors', 'series', 'series_index', 'language', 'age_band', 'genre', 'themes', 'isbn', 'publish_year', 'room', 'bookcase', 'shelf', 'position', 'status', 'read_status', 'rating', 'owner', 'loaned_to', 'notes'];
   const lines = [header.join(',')];
@@ -258,6 +260,6 @@ books.get('/export.csv', async (c) => {
     );
   }
   return new Response(lines.join('\n'), {
-    headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="home-library-${new Date().toISOString().slice(0, 10)}.csv"` },
+    headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="home-library-${giveaway ? 'give-away-' : ''}${new Date().toISOString().slice(0, 10)}.csv"` },
   });
 });

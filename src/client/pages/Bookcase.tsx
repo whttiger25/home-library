@@ -25,6 +25,11 @@ export function Bookcase() {
   const [d, setD] = useState<Data | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [dedupe, setDedupe] = useState<string | null>(null);
+  const [facts, setFacts] = useState<Map<number, Fact>>(new Map());
+  const loadFacts = () => api<{ shelves: Fact[] }>('/shelves').then((r) => setFacts(new Map(r.shelves.map((f) => [f.id, f]))));
+  useEffect(() => {
+    loadFacts();
+  }, [id]);
   useEffect(() => {
     if (selected == null) return;
     document.querySelector('.photo-block:not(.dim)')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -178,6 +183,7 @@ export function Bookcase() {
           <h2>
             Shelf {s.idx} <span className="muted small">({s.items.length})</span>
           </h2>
+          <ShelfFacts shelfId={s.id} facts={facts.get(s.id)} onSaved={loadFacts} />
           <ol className="shelf-items">
             {s.items.map((i) => (
               <li key={i.placement_id} className={i.placement_id === selected ? 'selected' : ''}>
@@ -233,6 +239,49 @@ export function Bookcase() {
           ))}
         </section>
       )}
+    </div>
+  );
+}
+
+interface Fact {
+  id: number;
+  capacity: number;
+  capacity_est: number | null;
+  estimated: number | null;
+  tall: boolean;
+  books: number;
+}
+
+/** "Holds about N books" (estimated from the photo, or your own number) and a tall-shelf switch. */
+function ShelfFacts({ shelfId, facts, onSaved }: { shelfId: number; facts?: Fact; onSaved: () => void }) {
+  const [value, setValue] = useState('');
+  useEffect(() => setValue(facts ? String(facts.capacity) : ''), [facts?.capacity]);
+  if (!facts) return null;
+  const save = (body: Record<string, unknown>) => api(`/shelves/${shelfId}`, { method: 'PATCH', json: body }).then(onSaved);
+  return (
+    <div className="row wrap small shelf-facts">
+      <label className="row">
+        Holds about
+        <input
+          className="tiny-input"
+          inputMode="numeric"
+          value={value}
+          onChange={(e) => setValue(e.target.value.replace(/[^0-9]/g, ''))}
+          onBlur={() => value && Number(value) !== facts.capacity && save({ capacity_est: Number(value) })}
+        />
+        books
+      </label>
+      <span className="muted">
+        {facts.capacity_est != null ? '(your number)' : facts.estimated != null ? '(estimated from the photo)' : '(a guess)'}
+      </span>
+      {facts.capacity_est != null && facts.estimated != null && (
+        <button className="link" onClick={() => save({ capacity_est: null })}>
+          use estimate ({facts.estimated})
+        </button>
+      )}
+      <label className="row">
+        <input type="checkbox" checked={facts.tall} onChange={(e) => save({ tall: e.target.checked })} /> Tall shelf (fits oversized books)
+      </label>
     </div>
   );
 }

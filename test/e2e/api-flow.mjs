@@ -301,4 +301,63 @@ await sleep(3000);
 const reviewAfter = await call('/review');
 check(reviewAfter.items.length <= openBefore && reviewAfter.items.every((i) => Array.isArray(i.candidates)), 'queue still consistent after re-lookup');
 
+// ------------------------------------------------------------------ Phase 3
+console.log('phase 3: reader profile and outgrown books');
+const child = await call('/child');
+check(child.name === 'Hannah' && child.current_age === 7, 'default reader: Hannah, 7');
+await call('/child', { method: 'PUT', json: { name: 'Hannah', age: 7, birth_month: null, reading_min: 7, reading_max: 8 } });
+let og = await call('/outgrown');
+check(og.books.length > 0 && og.books.every((b) => b.outgrown === 'borderline'), `${og.books.length} borderline picture books at age 7`);
+const giveBook = og.books[0];
+const keepBook = og.books[1];
+await call(`/copies/${giveBook.copy_id}/giveaway`, { method: 'POST', json: { decision: 'give' } });
+await call(`/copies/${keepBook.copy_id}/giveaway`, { method: 'POST', json: { decision: 'keep' } });
+og = await call('/outgrown');
+check(og.books.find((b) => b.copy_id === giveBook.copy_id).giveaway === 'give' && og.books.find((b) => b.copy_id === keepBook.copy_id).giveaway === 'keep', 'decisions saved');
+const gcsv = await call('/export.csv?giveaway=1');
+check(gcsv.split('\n').length === 2 && gcsv.includes(giveBook.title), 'give-away CSV lists just that book');
+
+console.log('phase 3: shelf facts');
+let facts = (await call('/shelves')).shelves;
+check(facts.length > 0 && facts.every((f) => f.capacity >= f.books), 'every shelf has a capacity at least its current books');
+const s0 = facts.find((f) => f.books > 0);
+await call(`/shelves/${s0.id}`, { method: 'PATCH', json: { capacity_est: s0.books + 5, tall: true } });
+facts = (await call('/shelves')).shelves;
+const s0b = facts.find((f) => f.id === s0.id);
+check(s0b.capacity === s0.books + 5 && s0b.tall && s0b.capacity_est === s0.books + 5, 'capacity and tall shelf saved');
+
+console.log('phase 3: propose, choose and follow a plan');
+const prop = await call('/reorganize/propose', { method: 'POST', json: { instructions: 'keep Spanish books together' } });
+check(prop.schemes.length === 2 && prop.schemes.every((s) => typeof s.stats.moved === 'number' && s.stats.sections.length > 0), `2 schemes; first moves ${prop.schemes[0].stats.moved} books in ~${prop.schemes[0].stats.minutes} min`);
+await call(`/plans/${prop.id}/choose`, { method: 'POST', json: { index: 0 } });
+let cur = await call('/plans/current');
+check(cur.plan.status === 'active' && cur.plan.layout && cur.plan.steps, 'plan is active with a layout and steps');
+const placed = cur.plan.layout.shelves.flatMap((s) => s.segments.flatMap((g) => g.copy_ids));
+check(!placed.includes(giveBook.copy_id), 'the give-away book is not planned onto a shelf');
+check(cur.plan.layout.shelves.every((s) => s.segments.reduce((n, g) => n + g.copy_ids.length, 0) <= cur.capacities[s.shelf_id]), 'no shelf over capacity');
+const esShelf = cur.plan.layout.shelves.find((s) => s.segments.some((g) => g.label === 'Español'));
+check(!!esShelf, 'Spanish books get their own section on the shelves');
+check(new Set(placed).size === placed.length, 'every book placed at most once');
+if (cur.plan.steps.steps.length) {
+  const st = cur.plan.steps.steps[0];
+  await call(`/plans/${prop.id}/steps/${st.id}`, { method: 'POST', json: { done: true } });
+  cur = await call('/plans/current');
+  check(cur.plan.done.includes(st.id), 'step ticked off');
+}
+await call(`/plans/${prop.id}/recompute`, { method: 'POST' });
+check((await call('/plans/current')).plan.status === 'active', 're-plan keeps the plan active');
+const rev = await call('/reorganize/propose', { method: 'POST', json: { instructions: 'put the series first', base_plan_id: prop.id, base_index: 0 } });
+check(rev.schemes.length >= 1, 'revision proposed from the chosen scheme');
+const withRev = await call('/plans/current');
+check(withRev.plan.id === prop.id && withRev.plan.status === 'active', 'the active plan stays in place while a revision is only proposed');
+check(withRev.proposal && withRev.proposal.id === rev.id, 'the new proposal is shown alongside it');
+await call(`/plans/${prop.id}/status`, { method: 'POST', json: { status: 'done' } });
+
+console.log('phase 3: the books really leave');
+await call('/giveaway/done', { method: 'POST', json: { copy_ids: [giveBook.copy_id, keepBook.copy_id] } });
+const afterGive = (await call('/catalog')).books;
+check(afterGive.find((b) => b.copy_id === giveBook.copy_id).status === 'given_away' && !afterGive.find((b) => b.copy_id === giveBook.copy_id).location, 'given-away book is off the shelf');
+check(afterGive.find((b) => b.copy_id === keepBook.copy_id).status === 'on_shelf', 'a kept book is never removed');
+check(!(await call('/outgrown')).books.some((b) => b.copy_id === giveBook.copy_id), 'gone book leaves the outgrown list');
+
 console.log('\nALL CHECKS PASSED');

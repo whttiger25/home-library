@@ -18,6 +18,7 @@ const PURPOSE: Record<string, string> = {
   identify_cover: 'Cover photos',
   compare: 'Model comparison',
   ask: 'Ask',
+  plan: 'Reorganisation plans',
 };
 
 export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
@@ -90,6 +91,8 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
         </form>
         <p className="muted small">At the cap, new scans stop until next month or until you raise it. Browsing and search keep working.</p>
       </section>
+
+      <ChildProfile />
 
       <ModelSettings me={me} onChange={onChange} />
 
@@ -171,6 +174,68 @@ function ModelSettings({ me, onChange }: { me: Me; onChange: () => void }) {
         {state === 'saved' && !changed && <span className="muted small">Saved</span>}
       </div>
       {state !== 'idle' && state !== 'saving' && state !== 'saved' && <p className="error">{state}</p>}
+    </section>
+  );
+}
+
+interface Child {
+  name: string;
+  age: number;
+  birth_month: string | null;
+  reading_min: number;
+  reading_max: number;
+  current_age?: number;
+}
+
+/** Used by Organize › Outgrown and by reorganisation plans. */
+function ChildProfile() {
+  const [c, setC] = useState<Child | null>(null);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    api<Child>('/child').then(setC);
+  }, []);
+  if (!c) return null;
+  const num = (v: string) => Math.max(0, Math.min(18, Number(v.replace(/[^0-9]/g, '')) || 0));
+  return (
+    <section className="card stack">
+      <h2>Reader</h2>
+      <p className="muted small">Used to suggest outgrown books and to plan shelves she can reach.</p>
+      <form
+        className="stack"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          await api('/child', { method: 'PUT', json: { name: c.name, age: c.age, birth_month: c.birth_month || null, reading_min: c.reading_min, reading_max: c.reading_max } });
+          setSaved(true);
+          setTimeout(() => setSaved(false), 2000);
+        }}
+      >
+        <div className="row wrap">
+          <label className="stack">
+            <span className="small">Name</span>
+            <input value={c.name} onChange={(e) => setC({ ...c, name: e.target.value })} />
+          </label>
+          <label className="stack">
+            <span className="small">Age</span>
+            <input className="narrow" inputMode="numeric" value={c.age} onChange={(e) => setC({ ...c, age: num(e.target.value) })} />
+          </label>
+        </div>
+        <div className="row wrap">
+          <label className="stack">
+            <span className="small">Reading level (ages)</span>
+            <span className="row">
+              <input className="narrow" inputMode="numeric" value={c.reading_min} onChange={(e) => setC({ ...c, reading_min: num(e.target.value) })} />
+              to
+              <input className="narrow" inputMode="numeric" value={c.reading_max} onChange={(e) => setC({ ...c, reading_max: num(e.target.value) })} />
+            </span>
+          </label>
+          <label className="stack">
+            <span className="small">Birth month (optional)</span>
+            <input type="month" value={c.birth_month ?? ''} onChange={(e) => setC({ ...c, birth_month: e.target.value || null })} />
+          </label>
+        </div>
+        <p className="muted small">With a birth month, her age (and what counts as outgrown) moves up automatically each year.</p>
+        <button>{saved ? 'Saved' : 'Save'}</button>
+      </form>
     </section>
   );
 }

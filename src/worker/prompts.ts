@@ -154,3 +154,54 @@ Answer only from the catalog below; never suggest books that are not in it. Ques
     catalog: `Catalog, one book per line (#id | title | authors | series | language | age | genre | themes | tags | read status | spine colour | location):\n${catalogLines}`,
   };
 }
+
+// ---------- 7. Reorganisation schemes ----------
+
+const SectionFilterSchema = z.object({
+  languages: z.array(z.string()).nullable().describe('ISO 639-1 codes, e.g. ["es"]; null = any'),
+  age_bands: z.array(z.enum(AGE_BAND_IDS)).nullable().describe('null = any'),
+  fiction: z.boolean().nullable().describe('true = fiction only, false = nonfiction only, null = either'),
+  genres_any: z.array(z.string()).nullable().describe('genre words, matched loosely; null = any'),
+  themes_any: z.array(z.string()).nullable().describe('themes, from the list given; null = any'),
+  keywords_any: z.array(z.string()).nullable().describe('words that must appear in the title, series or tags; null = any'),
+  series_only: z.boolean().nullable().describe('true = only books in a series'),
+});
+
+export const SchemesSchema = z.object({
+  schemes: z.array(
+    z.object({
+      name: z.string().describe('short name, e.g. "By age, Spanish separate"'),
+      summary: z.string().describe('two sentences on how the shelves would be arranged'),
+      tradeoffs: z.string().describe('one sentence: what this makes easy, and what it gives up'),
+      sections: z
+        .array(
+          z.object({
+            label: z.string().describe('shown on the shelf plan, e.g. "Picture books — animals"'),
+            filter: SectionFilterSchema,
+            sort: z.array(z.enum(['series', 'author', 'title', 'age', 'genre', 'theme', 'language'])).describe('order within the section'),
+            bookcase_ids: z.array(z.number().int()).describe('bookcases this section may use, in order of preference; empty = any'),
+            low_shelves_first: z.boolean().describe('fill from the bottom shelf up, e.g. for books a child should reach'),
+          }),
+        )
+        .describe('sections in the order they fill the shelves; each book goes to the FIRST section it matches'),
+    }),
+  ),
+});
+
+export function schemesPrompt(input: unknown, instructions: string | null, base: unknown | null) {
+  return {
+    system: `You plan how a family should arrange the books in their home. ${HOUSEHOLD}
+You design SCHEMES; the app's own code then places every book and works out the moves, so you never list individual books.
+A scheme is an ordered list of sections. Each book goes to the first section whose filter it matches; anything unmatched goes to an automatic "Everything else" section at the end. Sections fill shelves in order (top shelf down, or bottom up with low_shelves_first) on the bookcases you allow, and never beyond a shelf's capacity.
+
+Rules:
+- Spanish books always get their own section(s), kept together.
+- Keep series together (sort by "series" first where series matter).
+- Children's books a child uses should be on low shelves in the rooms where she reads; follow the household's written rules for each bookcase exactly (e.g. "Hannah's books stay in Hannah's room").
+- Respect capacity: compare section sizes with the shelf space on the bookcases you allow. Prefer schemes where everything fits; if it cannot, say so in the trade-offs.
+- Oversized books need tall shelves (the app handles that if tall shelves are marked).
+- Use only bookcase ids from the input. Keep each scheme to 3-12 sections with clear labels a family would understand.
+- Make the schemes genuinely different (e.g. by age, by theme, by fiction/nonfiction then author) and explain the trade-off honestly.`,
+    text: `${base ? `Current scheme to revise (return 1-2 revised schemes that follow the request):\n${JSON.stringify(base)}\n\n` : 'Propose 2-3 schemes.\n\n'}${instructions ? `The family asks: ${instructions}\n\n` : ''}Library (JSON):\n${JSON.stringify(input)}`,
+  };
+}

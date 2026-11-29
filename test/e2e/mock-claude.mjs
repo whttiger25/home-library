@@ -62,6 +62,26 @@ function reply(body) {
   if (system.includes('identify a book from a photo')) {
     return { title: 'The Gruffalo', subtitle: '', authors: ['Julia Donaldson'], series: '', isbn: '', language: 'en', age_label: '', confidence: 'high' };
   }
+  if (system.includes('plan how a family should arrange')) {
+    const lib = JSON.parse(text.slice(text.indexOf('Library (JSON):') + 'Library (JSON):'.length));
+    const cases = lib.bookcases.map((b) => b.id);
+    const sec = (label, filter, sort, bookcase_ids = [], low = false) => ({
+      label, sort, bookcase_ids, low_shelves_first: low,
+      filter: { languages: null, age_bands: null, fiction: null, genres_any: null, themes_any: null, keywords_any: null, series_only: null, ...filter },
+    });
+    return {
+      schemes: [
+        {
+          name: 'Spanish first, then by title', summary: 'Spanish books together at the top, then everything by title.', tradeoffs: 'Easy to find by title; ignores age.',
+          sections: [sec('Español', { languages: ['es'] }, ['series', 'title'], cases.slice(0, 1)), sec('Everything by title', {}, ['title'])],
+        },
+        {
+          name: 'By series', summary: 'Series together, low shelves first.', tradeoffs: 'Great for series; mixes languages.',
+          sections: [sec('Series', { series_only: true }, ['series'], [], true), sec('Picture books', { age_bands: ['picture'] }, ['author'])],
+        },
+      ],
+    };
+  }
   if (system.includes('find books in their own home library')) {
     // Return every catalog line that mentions a word from the question.
     const q = /Question: (.*)$/m.exec(text)?.[1] ?? '';

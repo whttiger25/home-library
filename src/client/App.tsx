@@ -10,6 +10,7 @@ import { Changes } from './pages/Changes';
 import { Compare } from './pages/Compare';
 import { Library } from './pages/Library';
 import { Login } from './pages/Login';
+import { Organize } from './pages/Organize';
 import { Review } from './pages/Review';
 import { Scan } from './pages/Scan';
 import { Settings } from './pages/Settings';
@@ -67,6 +68,7 @@ export function App() {
             <Route path="/bookcases/:id" element={<Bookcase />} />
             <Route path="/photos/:id/compare" element={<Compare />} />
             <Route path="/photos/:id/changes" element={<Changes />} />
+            <Route path="/organize" element={<Organize />} />
             <Route path="/settings" element={<Settings me={me} onChange={refresh} />} />
           </Routes>
         </main>
@@ -82,6 +84,9 @@ export function App() {
           </NavLink>
           <NavLink to="/books">
             <span aria-hidden>🔎</span>Find
+          </NavLink>
+          <NavLink to="/organize">
+            <span aria-hidden>🧩</span>Organize
           </NavLink>
           <NavLink to="/settings">
             <span aria-hidden>⚙️</span>Settings

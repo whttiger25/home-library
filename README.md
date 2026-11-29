@@ -2,7 +2,7 @@
 
 A phone-first web app that catalogs a home library from photos of the bookshelves. Take a photo, say what it shows ("Entire bookcase #1 in Hannah's room"), and the app reads every spine, looks the books up, and records exactly where each one sits — down to the shelf and position, highlighted on your photo.
 
-Phases 1 (Catalog) and 2 (Search & locate) of the PRD are built. Phase 3 (reorganize) comes next.
+All three phases of the PRD are built: 1 (Catalog), 2 (Search & locate) and 3 (Reorganize).
 
 ## What Phase 1 does
 
@@ -26,6 +26,13 @@ Phases 1 (Catalog) and 2 (Search & locate) of the PRD are built. Phase 3 (reorga
 - **Spine colours:** named automatically from your photos in the browser (free, no AI), so Ask can use them.
 - **Locate:** the book page shows where it is, when the photo was taken (with a nudge after two weeks), and **Show me up close** opens the full-resolution, zoomable spine. Loaned books show who has them.
 - **Rescans:** a **Changes** screen (from Scan or the bookcase's photo list) shows added, moved and not-seen books. For each one not seen: *still here*, *loaned* (to whom), *given away* or *missing*. A book that turns up on another bookcase, or comes back from a loan, is matched to the same copy, never duplicated.
+
+## What Phase 3 adds (Organize tab)
+
+- **Outgrown:** with the reader's age and reading level (Settings › Reader; a birth month makes it move up each year), books whose age band ends two or more years below her age are *likely outgrown* and those ending at her age are *borderline*. Choose Keep / Not sure / Give away per book. The **Give-away list** is in shelf order for one pass round the house, downloads as CSV, and **They're gone** takes those books off their shelves (kept books are never removed).
+- **Shelf facts:** each shelf on a bookcase page shows how many books it holds (estimated from how much of the photo's shelf width the spines fill, or your own number) and a **Tall shelf** switch for oversized books. Write each bookcase's rules in its Edit box.
+- **Reorganize:** Claude proposes 2–3 arrangements (Opus by default; Settings › AI models › Reorganisation plans), each with a summary, trade-offs, books moved and time needed. Claude only designs the *sections* (what goes where, in what order); the app's own code places every book, so capacity, tall shelves and allowed bookcases are always respected, and anything that doesn't fit is listed rather than squeezed in. Revise a scheme in plain words.
+- **Moving plan:** sessions of under an hour; each step says which shelf to clear onto a staging pile or fill, from where, and the final left-to-right order, with a checklist. After a session, rescan the changed shelves and tap **Re-plan from current shelves**. You can ask for a different arrangement at any time; the current plan stays until you choose another.
 
 ## Wide shelves in two photos
 
