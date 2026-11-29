@@ -24,6 +24,10 @@ export function Bookcase() {
   const nav = useNavigate();
   const [d, setD] = useState<Data | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
+  useEffect(() => {
+    if (selected == null) return;
+    document.querySelector('.photo-block:not(.dim)')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [selected]);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({ name: '', shelf_count: '', notes: '', rules: '' });
   const [error, setError] = useState<string | null>(null);
@@ -41,8 +45,19 @@ export function Bookcase() {
 
   const items = d.shelves.flatMap((s) => s.items);
   const sel = items.find((i) => i.placement_id === selected);
-  const photoId = sel?.photo_id ?? items.find((i) => i.photo_id)?.photo_id ?? d.photos.find((p) => p.status === 'ready')?.id ?? null;
-  const photo = d.photos.find((p) => p.id === photoId);
+  // Every photo the books currently come from (a split shelf has a left and a right photo; a
+  // bookcase may also be photographed shelf by shelf), top shelf first, left part before right.
+  const partRank: Record<string, number> = { left: 0, whole: 1, right: 2 };
+  const shelfOf = new Map<number, number>();
+  d.shelves.forEach((s) => s.items.forEach((i) => i.photo_id && !shelfOf.has(i.photo_id) && shelfOf.set(i.photo_id, s.idx)));
+  const current = d.photos
+    .filter((p) => shelfOf.has(p.id))
+    .sort((a, b) => shelfOf.get(a.id)! - shelfOf.get(b.id)! || (partRank[a.part] ?? 1) - (partRank[b.part] ?? 1) || a.id - b.id);
+  const shown = current.length ? current : d.photos.filter((p) => p.status === 'ready').slice(0, 1);
+  const photoLabel = (p: (typeof d.photos)[number]) => {
+    const where = p.scope === 'all' ? 'Whole bookcase' : `Shelf ${p.scope.join(', ')}`;
+    return p.part === 'left' ? `${where} · left part` : p.part === 'right' ? `${where} · right part` : where;
+  };
 
   return (
     <div className="stack">
@@ -115,16 +130,22 @@ export function Bookcase() {
         </form>
       )}
 
-      {photo && (
-        <PhotoHighlight
-          photoId={photo.id}
-          width={photo.width}
-          height={photo.height}
-          box={sel?.bbox ?? null}
-          others={sel ? [] : items.filter((i) => i.photo_id === photo.id && i.bbox).map((i) => i.bbox!)}
-        />
-      )}
-      {!photo && (
+      {shown.map((photo) => {
+        const here = sel?.photo_id === photo.id;
+        return (
+          <div key={photo.id} className={`stack photo-block ${sel && !here ? 'dim' : ''}`}>
+            {shown.length > 1 && <div className="small muted">{photoLabel(photo)}</div>}
+            <PhotoHighlight
+              photoId={photo.id}
+              width={photo.width}
+              height={photo.height}
+              box={here ? sel!.bbox : null}
+              others={sel ? [] : items.filter((i) => i.photo_id === photo.id && i.bbox).map((i) => i.bbox!)}
+            />
+          </div>
+        );
+      })}
+      {shown.length === 0 && (
         <div className="card">
           No photo yet. <Link to="/scan">Scan this bookcase</Link>.
         </div>
