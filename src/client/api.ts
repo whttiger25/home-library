@@ -30,5 +30,9 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   return data as T;
 }
 
-export const imgUrl = (key: string) => `/api/img/${key.split('/').map(encodeURIComponent).join('/')}`;
+// Bump IMG_VERSION to make every phone ignore images it cached under older rules. Version 1 was
+// cached as "immutable for a week", which kept a deleted photo's images showing for a new photo.
+// Images are now revalidated with ETags, so this should rarely need changing again.
+const IMG_VERSION = 2;
+export const imgUrl = (key: string) => `/api/img/${key.split('/').map(encodeURIComponent).join('/')}?v=${IMG_VERSION}`;
 export const photoUrl = (photoId: number) => imgUrl(`photos/${photoId}/work.jpg`);
