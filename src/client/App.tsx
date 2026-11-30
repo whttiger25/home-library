@@ -1,7 +1,6 @@
-import type React from 'react';
 import { useCallback, useEffect, useState } from 'react';
-import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router-dom';
-import { ReadOnlyContext, setReadOnlyFlag } from './access';
+import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
+import { ReadOnlyContext, ReadOnlyToast, setReadOnlyFlag } from './access';
 import type { ModelId, TaskId } from '../shared/models';
 import { api, setUnauthorizedHandler } from './api';
 import { AddBook } from './pages/AddBook';
@@ -51,17 +50,16 @@ export function App() {
   const overAlert = me.budget.spent >= me.budget.alert;
   const readOnly = me.role === 'viewer';
   setReadOnlyFlag(readOnly);
-  // View-only sessions can't use these screens (the server refuses their changes anyway).
-  const full = (el: React.ReactElement) => (readOnly ? <Navigate to="/" replace /> : el);
   return (
     <ReadOnlyContext.Provider value={readOnly}>
     <BrowserRouter>
       <div className="app">
-        {readOnly && <div className="banner info">View-only access</div>}
+        {readOnly && <div className="banner info">View-only demo: look around freely. Changes aren’t saved and nothing calls AI.</div>}
+        <ReadOnlyToast />
         {!readOnly && !me.ai_configured && (
           <div className="banner warn">The Claude API key isn’t set yet, so scanning is off. See the README to add it.</div>
         )}
-        {!readOnly && me.ai_configured && overAlert && (
+        {me.ai_configured && overAlert && (
           <div className={`banner ${me.budget.spent >= me.budget.cap ? 'error' : 'warn'}`}>
             AI spend this month: ${me.budget.spent.toFixed(2)} of ${me.budget.cap.toFixed(2)} cap.
           </div>
@@ -69,15 +67,15 @@ export function App() {
         <main>
           <Routes>
             <Route path="/" element={<Library />} />
-            <Route path="/scan" element={full(<Scan />)} />
-            <Route path="/review" element={full(<Review onChange={refresh} />)} />
+            <Route path="/scan" element={<Scan />} />
+            <Route path="/review" element={<Review onChange={refresh} />} />
             <Route path="/books" element={<Books />} />
-            <Route path="/books/add" element={full(<AddBook />)} />
+            <Route path="/books/add" element={<AddBook />} />
             <Route path="/books/:id" element={<BookDetail />} />
             <Route path="/bookcases/:id" element={<Bookcase />} />
-            <Route path="/photos/:id/compare" element={full(<Compare />)} />
-            <Route path="/photos/:id/changes" element={full(<Changes />)} />
-            <Route path="/organize" element={full(<Organize />)} />
+            <Route path="/photos/:id/compare" element={<Compare />} />
+            <Route path="/photos/:id/changes" element={<Changes />} />
+            <Route path="/organize" element={<Organize />} />
             <Route path="/settings" element={<Settings me={me} onChange={refresh} />} />
           </Routes>
         </main>
@@ -85,12 +83,12 @@ export function App() {
           <NavLink to="/" end>
             <span aria-hidden>🏠</span>Library
           </NavLink>
-          {!readOnly && (
+          {(
             <NavLink to="/scan">
               <span aria-hidden>📷</span>Scan
             </NavLink>
           )}
-          {!readOnly && (
+          {(
             <NavLink to="/review">
               <span aria-hidden>✔️</span>Review{reviewCount > 0 && <b className="badge">{reviewCount}</b>}
             </NavLink>
@@ -98,7 +96,7 @@ export function App() {
           <NavLink to="/books">
             <span aria-hidden>🔎</span>Find
           </NavLink>
-          {!readOnly && (
+          {(
             <NavLink to="/organize">
               <span aria-hidden>🧩</span>Organize
             </NavLink>

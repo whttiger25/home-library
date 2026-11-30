@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useReadOnly } from '../access';
 import { api } from '../api';
 
 export interface LibraryData {
@@ -22,7 +21,6 @@ export function useLibrary() {
 }
 
 export function Library() {
-  const readOnly = useReadOnly();
   const { data, reload } = useLibrary();
   const [newRoom, setNewRoom] = useState('');
   const [adding, setAdding] = useState<number | null>(null);
@@ -62,12 +60,12 @@ export function Library() {
                       · {b.shelf_count} shelves · {b.books} books
                     </span>
                   </span>
-                  {!readOnly && b.review > 0 && <b className="badge">{b.review} to review</b>}
+                  {b.review > 0 && <b className="badge">{b.review} to review</b>}
                 </Link>
               </li>
             ))}
           </ul>
-          {readOnly ? null : adding === room.id ? (
+          {adding === room.id ? (
             <form
               className="row wrap"
               onSubmit={async (e) => {
@@ -103,7 +101,7 @@ export function Library() {
         </section>
       ))}
 
-      {!readOnly && (
+      {(
       <form
         className="row"
         onSubmit={async (e) => {

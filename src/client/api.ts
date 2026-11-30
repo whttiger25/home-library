@@ -1,3 +1,4 @@
+import { isReadOnly, notifyReadOnly } from './access';
 // Thin fetch wrapper. A 401 anywhere sends the app back to the login screen.
 
 export class ApiError extends Error {
@@ -15,8 +16,18 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
 }
 
+/** Requests a view-only demo session may make: reading, and signing out. The server enforces the same. */
+function allowedForViewer(method: string, path: string): boolean {
+  if (path === '/logout' || path === '/login' || path === '/me') return true;
+  return method === 'GET' && !path.startsWith('/lookup/');
+}
+
 export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
   const { json, ...rest } = init;
+  if (isReadOnly() && !allowedForViewer((rest.method ?? 'GET').toUpperCase(), path)) {
+    notifyReadOnly();
+    throw new ApiError('View-only demo: changes aren’t saved.', 403, 'read_only');
+  }
   const res = await fetch(`/api${path}`, {
     credentials: 'same-origin',
     ...rest,

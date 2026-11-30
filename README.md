@@ -114,11 +114,11 @@ The app will be at `https://home-library.<your-subdomain>.workers.dev`. On the i
 
 Later updates are just `npm run deploy`. (The live app deploys automatically from `main` through Cloudflare Workers Builds. A change that adds a migration needs `npm run db:migrate:remote` first.)
 
-## View-only password
+## View-only password (demo mode)
 
-Set the `GUEST_PASSWORD` secret to give someone a read-only login. With it they can browse the library and bookcases, search (Find: search, series, authors), open book pages and "Show me", and export CSV. They can't scan or upload, review, edit/add/delete anything, change settings, or trigger anything that calls Claude or the book databases (Ask, lookups, comparisons, plans).
+Set the `GUEST_PASSWORD` secret to give someone a view-only login, e.g. to demo the app. They see **everything**: every tab (Library, Scan, Review, Find including Ask, Organize, Settings), every screen and button, your data, spending and settings. Anything that would change data or call Claude or the book databases is blocked: the app shows a short "View-only demo: … wasn't saved" notice instead.
 
-This is enforced by the server: a view-only session is a signed "viewer" session, and every change (any non-GET request) and every outside lookup is refused with a 403, whatever the app shows. The app also hides those screens and buttons. Leave `GUEST_PASSWORD` unset to turn view-only logins off. Changing or deleting it stops *new* view-only sign-ins, but anyone already signed in stays signed in (up to 90 days); to sign everyone out at once, also change `SESSION_SECRET` (this signs the household out too).
+This is enforced by the server, not just the app: a view-only session is a signed "viewer" session, and every change (any non-GET request) and every outside lookup is refused with a 403. Leave `GUEST_PASSWORD` unset to turn view-only logins off. Changing or deleting it stops *new* view-only sign-ins, but anyone already signed in stays signed in (up to 90 days); to sign everyone out at once, also change `SESSION_SECRET` (this signs the household out too).
 
 ## Using it
 

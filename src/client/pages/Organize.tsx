@@ -58,8 +58,12 @@ function Outgrown() {
   if (!data) return <p className="muted">Loading…</p>;
 
   const decide = async (b: OutgrownBook, decision: OutgrownBook['giveaway']) => {
-    setData({ ...data, books: data.books.map((x) => (x.copy_id === b.copy_id ? { ...x, giveaway: decision } : x)) });
-    await api(`/copies/${b.copy_id}/giveaway`, { method: 'POST', json: { decision } });
+    try {
+      await api(`/copies/${b.copy_id}/giveaway`, { method: 'POST', json: { decision } });
+    } catch {
+      return; // not saved (e.g. view-only demo): leave the choice as it was
+    }
+    setData((cur) => cur && { ...cur, books: cur.books.map((x) => (x.copy_id === b.copy_id ? { ...x, giveaway: decision } : x)) });
   };
   const give = data.books.filter((b) => b.giveaway === 'give');
   const groups: [string, OutgrownBook[]][] = [
@@ -330,8 +334,12 @@ function ActivePlan({ d, busy, run }: { d: PlanData; busy: string | null; run: (
     const next = new Set(done);
     if (next.has(id)) next.delete(id);
     else next.add(id);
-    setDone(next);
-    await api(`/plans/${plan.id}/steps/${id}`, { method: 'POST', json: { done: next.has(id) } });
+    try {
+      await api(`/plans/${plan.id}/steps/${id}`, { method: 'POST', json: { done: next.has(id) } });
+      setDone(next);
+    } catch {
+      /* not saved (e.g. view-only demo) */
+    }
   };
   const progress = moves.steps.length ? done.size / moves.steps.length : 1;
 
