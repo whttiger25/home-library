@@ -30,7 +30,7 @@
   },
 
   // Weekly backup of the catalog to R2 (Sundays 09:17 UTC).
-  "triggers": { "crons": ["17 9 * * 0"] },
+  "triggers": { "crons": ["17 9 * * SUN"] },
 
   "vars": {
     "MONTHLY_ALERT_USD": "5",
