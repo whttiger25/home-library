@@ -57,7 +57,7 @@ export function Library() {
                     <strong>{b.name}</strong>
                     <span className="muted small">
                       {' '}
-                      · {b.shelf_count} shelves · {b.books} books
+                      · {b.shelf_count} {b.shelf_count === 1 ? 'shelf' : 'shelves'} · {b.books} {b.books === 1 ? 'book' : 'books'}
                     </span>
                   </span>
                   {b.review > 0 && <b className="badge">{b.review} to review</b>}

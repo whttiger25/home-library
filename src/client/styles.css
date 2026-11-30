@@ -250,10 +250,18 @@ button.link.left {
   background: var(--accent);
   color: var(--accent-text);
   border-radius: 999px;
-  padding: 1px 8px;
+  padding: 2px 8px;
   font-size: 0.75rem;
   margin-left: 6px;
   font-weight: 600;
+  white-space: nowrap; /* "62 to review" stays on one line */
+  flex-shrink: 0;
+  line-height: 1.4;
+}
+/* In a row with a badge, the text gives way (wraps) rather than the badge. */
+.list li a > span:first-child {
+  flex: 1;
+  min-width: 0;
 }
 
 .chips {
