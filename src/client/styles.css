@@ -327,6 +327,49 @@ button.link.left {
   text-decoration: none;
 }
 
+/* Room names are headings, not links: small, quiet label. */
+.section-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+/* Tappable rows: accent-coloured name, chevron, press highlight. */
+.list.nav li a {
+  padding: 12px 8px;
+  margin: 0 -8px;
+  border-radius: 8px;
+  border-bottom: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.list.nav li + li {
+  border-top: 1px solid var(--line);
+}
+.list.nav .sub {
+  display: block;
+  margin-top: 2px;
+}
+.list.nav li a strong {
+  color: var(--accent);
+}
+.list.nav li a::after {
+  content: '›';
+  color: var(--muted);
+  font-size: 1.4rem;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.list.nav li a:active {
+  background: var(--accent-soft);
+}
+@media (hover: hover) {
+  .list.nav li a:hover {
+    background: var(--accent-soft);
+  }
+}
+
 .book-list {
   list-style: none;
   margin: 0;

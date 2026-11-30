@@ -48,16 +48,15 @@ export function Library() {
 
       {data.rooms.map((room) => (
         <section key={room.id} className="card">
-          <h2>{room.name}</h2>
-          <ul className="list">
+          <h2 className="section-label">{room.name}</h2>
+          <ul className="list nav">
             {room.bookcases.map((b) => (
               <li key={b.id}>
                 <Link to={`/bookcases/${b.id}`} className="row between">
                   <span>
                     <strong>{b.name}</strong>
-                    <span className="muted small">
-                      {' '}
-                      · {b.shelf_count} {b.shelf_count === 1 ? 'shelf' : 'shelves'} · {b.books} {b.books === 1 ? 'book' : 'books'}
+                    <span className="muted small sub">
+                      {b.shelf_count} {b.shelf_count === 1 ? 'shelf' : 'shelves'} · {b.books} {b.books === 1 ? 'book' : 'books'}
                     </span>
                   </span>
                   {b.review > 0 && <b className="badge">{b.review} to review</b>}
