@@ -126,6 +126,7 @@ export function Books() {
 // ---------------------------------------------------------------- search
 
 function SearchTab({ books, review, params, setParam }: { books: CatalogBook[]; review: number; params: URLSearchParams; setParam: (k: string, v: string) => void }) {
+  const [view, setView] = useView();
   const q = params.get('q') ?? '';
   const sort = params.get('sort') ?? (q ? 'relevance' : 'title');
   const filters = Object.fromEntries(FILTER_KEYS.map((k) => [k, params.get(k) ?? ''])) as unknown as Filters;
@@ -187,6 +188,15 @@ function SearchTab({ books, review, params, setParam }: { books: CatalogBook[]; 
         <button onClick={() => setOpen(!open)}>
           Filters{active ? ` (${active})` : ''} {open ? '▴' : '▾'}
         </button>
+        <div className="row">
+        <div className="segmented tiny" role="group" aria-label="View">
+          <button className={view === 'list' ? 'active' : ''} aria-pressed={view === 'list'} aria-label="List view" title="List view" onClick={() => setView('list')}>
+            ☰
+          </button>
+          <button className={view === 'covers' ? 'active' : ''} aria-pressed={view === 'covers'} aria-label="Cover view" title="Cover view" onClick={() => setView('covers')}>
+            ▦
+          </button>
+        </div>
         <select value={sort} onChange={(e) => setParam('sort', e.target.value)} aria-label="Sort" className="auto">
           {q && <option value="relevance">Best match</option>}
           <option value="title">Title</option>
@@ -194,6 +204,7 @@ function SearchTab({ books, review, params, setParam }: { books: CatalogBook[]; 
           <option value="location">Location</option>
           <option value="recent">Recently seen</option>
         </select>
+        </div>
       </div>
       {open && (
         <div className="card filters">
@@ -238,9 +249,72 @@ function SearchTab({ books, review, params, setParam }: { books: CatalogBook[]; 
           <a href="/api/export.csv">Export CSV</a>
         </span>
       </div>
-      <BookList books={results.slice(0, shown)} />
+      {view === 'covers' ? <CoverGrid books={results.slice(0, shown)} /> : <BookList books={results.slice(0, shown)} />}
       {results.length > shown && <button onClick={() => setShown(shown + 200)}>Show more</button>}
     </>
+  );
+}
+
+type View = 'list' | 'covers';
+const VIEW_KEY = 'find-view';
+
+/** List or covers, remembered on this phone (a convenience only: falls back to the list). */
+function useView(): [View, (v: View) => void] {
+  const [view, setViewState] = useState<View>(() => {
+    try {
+      return localStorage.getItem(VIEW_KEY) === 'covers' ? 'covers' : 'list';
+    } catch {
+      return 'list';
+    }
+  });
+  const setView = (v: View) => {
+    setViewState(v);
+    try {
+      localStorage.setItem(VIEW_KEY, v);
+    } catch {
+      /* private mode etc.: just don't remember */
+    }
+  };
+  return [view, setView];
+}
+
+/** A sharper cover for the bigger tiles (Open Library's large size; other sources as they are). */
+function largeCover(url: string): string {
+  return url.replace(/(covers\.openlibrary\.org\/b\/id\/\d+)-M\.jpg$/, '$1-L.jpg');
+}
+
+// Tile colours for books without a cover, from the spine colour seen in the photo.
+const TILE: Record<string, string> = {
+  red: '#9b3b32', orange: '#b8672a', yellow: '#b59a2c', green: '#4d7a45', teal: '#2f7472', blue: '#355f8f',
+  purple: '#634a85', pink: '#a85273', brown: '#6b4a32', black: '#2b2622', white: '#a59d92', grey: '#6e6862',
+};
+
+export function CoverGrid({ books }: { books: CatalogBook[] }) {
+  return (
+    <ul className="cover-grid">
+      {books.map((b) => (
+        <li key={b.copy_id}>
+          <Link to={`/books/${b.copy_id}`} title={[b.title, b.authors.join(', ')].filter(Boolean).join(' — ')}>
+            <span className="cover-frame">
+              <CoverTile book={b} />
+            </span>
+            <span className="cover-title">{b.title}</span>
+          </Link>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function CoverTile({ book }: { book: CatalogBook }) {
+  const [failed, setFailed] = useState(false);
+  if (book.cover_url && !failed) {
+    return <img className="cover-tile" src={largeCover(book.cover_url)} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />;
+  }
+  return (
+    <div className="cover-tile blank" style={book.spine_color && TILE[book.spine_color] ? { backgroundColor: TILE[book.spine_color] } : undefined}>
+      <span>{book.authors[0] ?? ''}</span>
+    </div>
   );
 }
 

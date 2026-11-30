@@ -27,6 +27,7 @@ All three phases of the PRD are built: 1 (Catalog), 2 (Search & locate) and 3 (R
 ## What Phase 2 adds
 
 - **Find › Search:** instant, typo-tolerant search over title, author, series, tags, notes and themes ("matlida", "thomas tank", "donde esta" all work). It runs on the phone over the whole catalog, so results appear as you type. Filters: room, bookcase, language, age, genre, fiction, read status, owner, and status (on a shelf, loaned, wishlist, not seen in the latest photo, missing 30+ days). Sort by best match, title, author, location or recently seen.
+- **List or covers:** a switch next to Sort shows results as a list or as a grid of large covers with just the title (remembered on each phone). Covers keep their own shape, so landscape picture books aren't cropped; books without a cover get a plain tile in their spine colour.
 - **Find › Series:** every series in shelf order, with gaps ("Not in the catalog: #2, #4"). **Find › Authors:** authors by number of books; tap one to filter.
 - **Find › Ask:** plain-words questions in English or Spanish ("the dinosaur book with the red cover", "something light for a 5-year-old we haven't read"). Claude answers from the catalog only. It runs on Haiku by default (about a cent a question), with the catalog prompt-cached. Change the model in Settings › AI models.
 - **Spine colours:** named automatically from your photos in the browser (free, no AI), so Ask can use them.
