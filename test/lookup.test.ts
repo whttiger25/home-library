@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isbnVariants, primaryAuthor } from '../src/shared/text';
+import { isbnVariants, primaryAuthor, withoutSeriesPrefix } from '../src/shared/text';
 import { findCandidates, lookupIsbn, scoreCandidate, shouldAutoAccept, takeSourceStatus } from '../src/worker/metadata';
 
 describe('primaryAuthor', () => {
@@ -137,5 +137,24 @@ describe('when to add a book without asking', () => {
   it('still auto-adds confident readings with a close match', () => {
     expect(shouldAutoAccept('high', { title: 'Sea Turtle in a Tangle', author: '' }, { ...turtle, score: 0.86 })).toBe(true);
     expect(shouldAutoAccept('high', { title: 'Sea Turtle in a Tangle', author: '' }, { ...turtle, score: 0.8 })).toBe(false);
+  });
+});
+
+describe('series and volume in front of the title', () => {
+  it('matches a spine title to a database title that starts with the series and number', () => {
+    const read = { title: 'La maldición de los elfos', author: '', language: 'es' };
+    const c = { title: 'Marcus Pocus 3. La maldición de los elfos', authors: ['Pedro Mañas', 'David Sierra Listón'], source: 'openlibrary' as const };
+    expect(scoreCandidate(read, c)).toBeGreaterThanOrEqual(0.85);
+    expect(scoreCandidate({ title: 'Dinosaurs Before Dark', author: '' }, { title: 'Magic Tree House #1: Dinosaurs Before Dark', authors: [], source: 'openlibrary' })).toBeGreaterThanOrEqual(0.85);
+  });
+  it('does not match a different volume of the same series', () => {
+    const read = { title: 'La maldición de los elfos', author: '', language: 'es' };
+    const other = { title: 'Marcus Pocus 1. El ladrón de magia', authors: ['Pedro Mañas'], source: 'openlibrary' as const };
+    expect(scoreCandidate(read, other)).toBeLessThan(0.6);
+  });
+  it('leaves ordinary titles with numbers alone', () => {
+    expect(withoutSeriesPrefix('Matilda')).toBe(null);
+    expect(withoutSeriesPrefix('Harry Potter and the Chamber of Secrets')).toBe(null);
+    expect(withoutSeriesPrefix('Marcus Pocus 3. La maldición de los elfos')).toBe('La maldición de los elfos');
   });
 });

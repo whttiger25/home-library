@@ -46,10 +46,22 @@ export function similarity(a: string, b: string): number {
 }
 
 /** Title similarity that tolerates a spine showing only the main title (no subtitle). */
+/**
+ * Database titles often put the series and volume in front ("Marcus Pocus 3. La maldición de los
+ * elfos", "Magic Tree House #1: Dinosaurs Before Dark") while the spine prints just the title.
+ * Returns the title without that prefix, or null if there is none.
+ */
+export function withoutSeriesPrefix(title: string): string | null {
+  const m = /^(.{2,}?)\s*(?:#|no\.?|nº|n\.º|vol\.?|volume|book|libro|tomo)?\s*\d+\s*[.:,\-–—]\s+(.{3,})$/i.exec(title.trim());
+  return m ? m[2].trim() : null;
+}
+
+/** Title similarity that tolerates a spine without the subtitle, or without a series/volume prefix. */
 export function titleSimilarity(read: string, candidate: string): number {
   const full = similarity(read, candidate);
   const main = candidate.split(/[:(\-–—]/)[0];
-  return Math.max(full, main.trim() ? similarity(read, main) : 0);
+  const rest = withoutSeriesPrefix(candidate);
+  return Math.max(full, main.trim() ? similarity(read, main) : 0, rest ? similarity(read, rest) : 0);
 }
 
 /** Last-name based author similarity; 0.5 when either side is unknown. */
