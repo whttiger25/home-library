@@ -309,7 +309,7 @@ export function CoverGrid({ books }: { books: CatalogBook[] }) {
 function CoverTile({ book }: { book: CatalogBook }) {
   const [failed, setFailed] = useState(false);
   if (book.cover_url && !failed) {
-    return <img className="cover-tile" src={largeCover(book.cover_url)} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />;
+    return <img className="cover-tile" src={book.cover_large ?? largeCover(book.cover_url)} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />;
   }
   return (
     <div className="cover-tile blank" style={book.spine_color && TILE[book.spine_color] ? { backgroundColor: TILE[book.spine_color] } : undefined}>

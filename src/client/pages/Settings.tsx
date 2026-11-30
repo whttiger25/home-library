@@ -99,6 +99,8 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
 
       <ModelSettings me={me} onChange={onChange} />
 
+      <CoverCopies />
+
       <section className="card stack">
         <h2>About</h2>
         <p className="small">Claude API key: {me.ai_configured ? 'set' : 'not set'}</p>
@@ -254,6 +256,57 @@ interface PastRun {
   bookcase: string;
   scope: 'all' | number[];
   part: string;
+}
+
+type CoverCounts = Partial<Record<'copied' | 'photo' | 'waiting' | 'retry' | 'missing' | 'no_cover', number>>;
+
+/** Covers kept in our own storage: how many, and a button to copy the rest now. */
+function CoverCopies() {
+  const [c, setC] = useState<CoverCounts | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => api<CoverCounts>('/covers/status').then(setC);
+  useEffect(() => {
+    load();
+  }, []);
+  // While copying, refresh the counts every few seconds.
+  useEffect(() => {
+    if (!c?.waiting) return;
+    const t = setTimeout(load, 4000);
+    return () => clearTimeout(t);
+  }, [c]);
+  if (!c) return null;
+  const n = (k: keyof CoverCounts) => c[k] ?? 0;
+  const pending = n('waiting') + n('retry');
+  return (
+    <section className="card stack">
+      <h2>Book covers</h2>
+      <p className="small">
+        {n('copied')} cover{n('copied') === 1 ? '' : 's'} kept in your own storage
+        {n('photo') ? `, ${n('photo')} from your cover photos` : ''}.
+        {n('waiting') ? ` ${n('waiting')} being copied…` : ''}
+        {n('retry') ? ` ${n('retry')} couldn’t be reached last time.` : ''}
+      </p>
+      <p className="muted small">
+        {n('no_cover') + n('missing')} book{n('no_cover') + n('missing') === 1 ? ' has' : 's have'} no cover in the book databases; a cover photo taken in Deeper look
+        becomes their cover. New covers are copied after each scan, and the weekly job retries any that failed.
+      </p>
+      {pending > 0 && (
+        <button
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              setC(await api<CoverCounts>('/covers/copy', { method: 'POST' }));
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          {busy ? 'Starting…' : `Copy ${pending} cover${pending === 1 ? '' : 's'} now`}
+        </button>
+      )}
+    </section>
+  );
 }
 
 /** Jump straight to any earlier model comparison. */

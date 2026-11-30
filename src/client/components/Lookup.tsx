@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import type { Candidate } from '../../shared/types';
 import { LANGUAGES } from '../../shared/types';
-import { api } from '../api';
+import { api, imgUrl } from '../api';
 import { loadBitmap, resizeToJpeg } from '../image';
 
 export function CandidateList({ candidates, onPick, busy }: { candidates: Candidate[]; onPick: (c: Candidate) => void; busy?: boolean }) {
@@ -11,7 +11,13 @@ export function CandidateList({ candidates, onPick, busy }: { candidates: Candid
     <ul className="candidates">
       {candidates.map((c, i) => (
         <li key={i}>
-          {c.cover_url ? <img src={c.cover_url} alt="" loading="lazy" /> : <div className="cover-placeholder" />}
+          {c.cover_url ? (
+            <img src={c.cover_url} alt="" loading="lazy" />
+          ) : c.photo_cover ? (
+            <img src={imgUrl(c.photo_cover)} alt="Your cover photo" loading="lazy" />
+          ) : (
+            <div className="cover-placeholder" />
+          )}
           <div className="grow">
             <strong>{c.title}</strong>
             {c.subtitle && <span className="muted">: {c.subtitle}</span>}

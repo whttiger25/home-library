@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.worker.json",
+  "compilerOptions": {
+    "types": [
+      "@cloudflare/workers-types",
+      "node"
+    ],
+    "tsBuildInfoFile": "node_modules/.tmp/test-worker.tsbuildinfo"
+  },
+  "include": [
+    "test/covers.test.ts",
+    "src/worker",
+    "src/shared"
+  ]
+}

@@ -33,6 +33,8 @@ export interface Candidate {
   authors: string[];
   isbn?: string | null;
   cover_url?: string | null;
+  /** A cover photo taken in Deeper look (R2 key), used as the cover if the book has none. */
+  photo_cover?: string | null;
   publish_year?: number | null;
   language?: string | null;
   subjects?: string[];
@@ -70,6 +72,8 @@ export interface BookSummary {
   age_band: AgeBand | null;
   genre: string | null;
   cover_url: string | null;
+  /** A larger cover for the grid (our own copy), when there is one. */
+  cover_large?: string | null;
   status: string;
   location: Location | null;
 }
@@ -114,6 +118,8 @@ export interface CatalogBook {
   fiction: boolean | null;
   themes: string[];
   cover_url: string | null;
+  /** A larger cover for the grid (our own copy), when there is one. */
+  cover_large?: string | null;
   read_status: string | null;
   rating: number | null;
   notes: string | null;

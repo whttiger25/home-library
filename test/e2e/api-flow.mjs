@@ -93,6 +93,7 @@ const blank = rq.items.find((i) => !i.read_title);
 await call(`/review/${blank.id}/resolve`, { method: 'POST', json: { action: 'deeper' } });
 const cover = await call('/lookup/cover', { method: 'POST', body: img, headers: { 'Content-Type': 'image/jpeg' } });
 check(cover.candidates[0].title === 'The Gruffalo', 'cover photo identified');
+check(/^covers\/photo-[0-9a-f-]{36}\.jpg$/.test(cover.candidates[0].photo_cover ?? ''), 'cover photo kept as a possible cover');
 const deeper = await call('/review?state=deeper');
 await call(`/review/${deeper.items[0].id}/resolve`, { method: 'POST', json: { action: 'accept', candidate: cover.candidates[0] } });
 rq = await call('/review');
@@ -113,6 +114,14 @@ const matilda = books.find((b) => b.title === 'Matilda' && b.location?.shelf ===
 check(matilda.location.shelf === 1 && matilda.location.bbox, 'Matilda has a location and highlight box');
 await call(`/books/${matilda.copy_id}`, { method: 'PATCH', json: { notes: 'Signed copy', rating: 5, read_status: 'read' } });
 const md = await call(`/books/${matilda.copy_id}`);
+const gruffalo = books.find((b) => b.title === 'The Gruffalo');
+check(gruffalo?.cover_url === `/api/img/${cover.candidates[0].photo_cover}`, `cover photo became the Gruffalo's cover: ${gruffalo?.cover_url}`);
+{
+  const res = await fetch(`${BASE}${gruffalo.cover_url}`, { headers: { cookie } });
+  check(res.status === 200 && /immutable/.test(res.headers.get('cache-control') ?? '') && (await res.arrayBuffer()).byteLength > 1000, 'cover photo served, cached for good');
+  const st = await call('/covers/status');
+  check(st.photo === 1, `Settings counts the photo cover: ${JSON.stringify(st)}`);
+}
 check(md.copy.notes === 'Signed copy' && md.copy.rating === 5, 'edits saved');
 check(md.work.age_band === 'picture' || md.work.classified === 1, 'classified');
 
@@ -383,6 +392,7 @@ const anyBook = gcat.body.books.find((b) => b.location);
 check((await guest(`/books/${anyBook.copy_id}`)).status === 200, 'can open a book page');
 check((await guest(`/img/photos/${anyBook.location.photo_id}/work.jpg`)).status === 200, 'can see photos ("Show me")');
 check((await guest('/export.csv')).status === 200, 'can export CSV');
+check((await guest('/covers/status')).status === 200, 'can see cover counts in Settings');
 const usageBefore = (await call('/usage')).budget.calls;
 const refused = [
   ['POST', '/ask', { question: 'books about trains' }],
@@ -394,6 +404,7 @@ const refused = [
   ['PUT', '/settings', { monthly_cap_usd: 500 }],
   ['POST', '/reorganize/propose', {}],
   ['POST', '/review/relookup', {}],
+  ['POST', '/covers/copy', {}],
   ['POST', '/lookup/isbn', { isbn: '9780140328721' }],
   ['GET', '/lookup/search?title=Matilda', null],
   ['PUT', '/child', { name: 'X', age: 1, birth_month: null, reading_min: 1, reading_max: 2 }],

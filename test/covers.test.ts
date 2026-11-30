@@ -1,0 +1,194 @@
+// Cover copies, tested against a real SQLite database (Node's built-in one, with the app's
+// migrations) and fake R2 / queue / book-database servers.
+import { readdirSync, readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { COVER_COLS, copyCovers, coverSizes, coverStatus, coverUpkeep, usePhotoCover } from '../src/worker/covers';
+import type { Env } from '../src/worker/env';
+
+/** Just enough of D1 for the app's helpers, on top of SQLite. */
+function fakeD1(): D1Database {
+  const sql = new DatabaseSync(':memory:');
+  for (const f of readdirSync('migrations').sort()) sql.exec(readFileSync(`migrations/${f}`, 'utf8'));
+  const prepare = (q: string) => {
+    let params: unknown[] = [];
+    const stmt = {
+      bind: (...p: unknown[]) => ((params = p), stmt),
+      all: async () => ({ results: sql.prepare(q).all(...(params as never[])) }),
+      first: async () => sql.prepare(q).get(...(params as never[])) ?? null,
+      run: async () => ({ meta: { changes: Number(sql.prepare(q).run(...(params as never[])).changes) } }),
+    };
+    return stmt;
+  };
+  return { prepare } as unknown as D1Database;
+}
+
+function fakeR2() {
+  const store = new Map<string, { body: ArrayBuffer; type?: string; uploaded: Date }>();
+  return {
+    store,
+    put: async (key: string, body: ArrayBuffer, o?: { httpMetadata?: { contentType?: string } }) => {
+      store.set(key, { body, type: o?.httpMetadata?.contentType, uploaded: new Date() });
+    },
+    get: async (key: string) => store.get(key) ?? null,
+    delete: async (keys: string | string[]) => [keys].flat().forEach((k) => store.delete(k)),
+    list: async ({ prefix }: { prefix: string }) => ({
+      objects: [...store.entries()].filter(([k]) => k.startsWith(prefix)).map(([key, v]) => ({ key, uploaded: v.uploaded })),
+      truncated: false,
+    }),
+  };
+}
+
+const jpeg = (bytes: number) => new Response(new Uint8Array(bytes), { headers: { 'Content-Type': 'image/jpeg' } });
+
+let env: Env;
+let r2: ReturnType<typeof fakeR2>;
+let sent: unknown[];
+let fetched: string[];
+
+async function addWork(title: string, cover_url: string | null): Promise<number> {
+  const row = await env.DB.prepare('INSERT INTO works (title, authors, norm_key, cover_url) VALUES (?, ?, ?, ?) RETURNING id').bind(title, '[]', title, cover_url).first<{ id: number }>();
+  return row!.id;
+}
+const work = (id: number) =>
+  env.DB.prepare(`SELECT w.cover_key, w.cover_large_key, w.cover_from, ${COVER_COLS} FROM works w WHERE w.id = ?`).bind(id).first<Record<string, string | null>>();
+
+beforeEach(() => {
+  r2 = fakeR2();
+  sent = [];
+  fetched = [];
+  env = { DB: fakeD1(), PHOTOS: r2, JOBS: { send: async (m: unknown) => void sent.push(m) } } as unknown as Env;
+  vi.stubGlobal('fetch', async (url: string) => {
+    fetched.push(url);
+    if (url.includes('/b/id/111-')) return jpeg(url.endsWith('-L.jpg') ? 60000 : 15000); // real cover, both sizes
+    if (url.includes('/b/id/222-')) return new Response(new Uint8Array(43), { headers: { 'Content-Type': 'image/gif' } }); // unknown id: 1×1 GIF
+    if (url.includes('/b/id/333-')) throw new TypeError('network down');
+    if (url.includes('books.google.com')) return jpeg(9000);
+    return new Response('not found', { status: 404 });
+  });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe('copying covers into our own storage', () => {
+  it('copies both Open Library sizes and serves our copies', async () => {
+    const id = await addWork('Matilda', 'https://covers.openlibrary.org/b/id/111-M.jpg');
+    await copyCovers(env);
+    const w = await work(id);
+    expect(w).toMatchObject({ cover_from: 'openlibrary' });
+    expect(w!.cover_key).toMatch(/^covers\/w\d+-\d+\.jpg$/);
+    expect(w!.cover_large_key).toMatch(/^covers\/w\d+-\d+-L\.jpg$/);
+    expect(w!.cover_url).toBe(`/api/img/${w!.cover_key}`);
+    expect(w!.cover_large).toBe(`/api/img/${w!.cover_large_key}`);
+    expect(r2.store.get(w!.cover_large_key!)!.body.byteLength).toBe(60000);
+  });
+
+  it('copies a Google Books thumbnail (one size only)', async () => {
+    const id = await addWork('Holes', 'https://books.google.com/books/content?id=x&printsec=frontcover&img=1&zoom=1');
+    await copyCovers(env);
+    const w = await work(id);
+    expect(w).toMatchObject({ cover_from: 'googlebooks', cover_large_key: null });
+    expect(w!.cover_large).toBe(w!.cover_url); // the grid uses the one copy
+  });
+
+  it('marks a cover the database doesn’t really have, and keeps showing the original address', async () => {
+    const id = await addWork('Coraline', 'https://covers.openlibrary.org/b/id/222-M.jpg');
+    await copyCovers(env);
+    expect(await work(id)).toMatchObject({ cover_key: 'none', cover_url: 'https://covers.openlibrary.org/b/id/222-M.jpg', cover_large: null });
+  });
+
+  it('leaves an unreachable cover for a later retry', async () => {
+    const id = await addWork('Wonder', 'https://covers.openlibrary.org/b/id/333-M.jpg');
+    await copyCovers(env);
+    expect((await work(id))!.cover_key).toBe('retry');
+    expect(await coverStatus(env.DB)).toMatchObject({ retry: 1 });
+  });
+
+  it('never fetches from other sites', async () => {
+    const id = await addWork('Odd', 'https://example.com/cover.jpg');
+    await copyCovers(env);
+    expect(fetched).toEqual([]);
+    expect((await work(id))!.cover_key).toBe('none');
+  });
+
+  it('works through a big backlog a few at a time, queueing the next round', async () => {
+    for (let i = 0; i < 9; i++) await addWork(`Book ${i}`, 'https://covers.openlibrary.org/b/id/111-M.jpg');
+    const first = await copyCovers(env);
+    expect(first).toEqual({ copied: 6, more: true });
+    expect(sent).toEqual([{ type: 'covers' }]);
+    const second = await copyCovers(env);
+    expect(second).toEqual({ copied: 3, more: false });
+    expect(sent).toHaveLength(1); // nothing left: no further round
+    expect(await coverStatus(env.DB)).toEqual({ copied: 9 });
+  });
+
+  it('two rounds running at once never copy the same cover twice', async () => {
+    for (let i = 0; i < 4; i++) await addWork(`Book ${i}`, 'https://covers.openlibrary.org/b/id/111-M.jpg');
+    await Promise.all([copyCovers(env), copyCovers(env)]);
+    expect(r2.store.size).toBe(8); // 4 books × 2 sizes, no extras
+  });
+});
+
+describe('cover photos from Deeper look', () => {
+  const photo = 'covers/photo-0f8fad5b-d9cb-469f-a165-70867728950e.jpg';
+
+  it('becomes the cover of a book the databases have no cover for', async () => {
+    const id = await addWork('Frida, Pavo Real y yo', null);
+    expect(await usePhotoCover(env.DB, id, photo)).toBe(true);
+    expect(await work(id)).toMatchObject({ cover_key: photo, cover_from: 'photo', cover_url: `/api/img/${photo}` });
+    expect(await coverStatus(env.DB)).toEqual({ photo: 1 });
+  });
+
+  it('is also used when the database cover turned out to be missing', async () => {
+    const id = await addWork('Coraline', 'https://covers.openlibrary.org/b/id/222-M.jpg');
+    await copyCovers(env);
+    expect(await usePhotoCover(env.DB, id, photo)).toBe(true);
+  });
+
+  it('does not replace a real database cover', async () => {
+    const id = await addWork('Matilda', 'https://covers.openlibrary.org/b/id/111-M.jpg');
+    expect(await usePhotoCover(env.DB, id, photo)).toBe(false);
+    await copyCovers(env);
+    expect((await work(id))!.cover_from).toBe('openlibrary');
+  });
+
+  it('ignores anything that isn’t one of our cover photo keys', async () => {
+    const id = await addWork('Holes', null);
+    expect(await usePhotoCover(env.DB, id, 'photos/5/work.jpg')).toBe(false);
+    expect(await usePhotoCover(env.DB, id, '../secret')).toBe(false);
+  });
+
+  it('weekly upkeep removes unused old photos but keeps used and recent ones', async () => {
+    const id = await addWork('Used', null);
+    const used = 'covers/photo-11111111-1111-4111-8111-111111111111.jpg';
+    const oldUnused = 'covers/photo-22222222-2222-4222-8222-222222222222.jpg';
+    const recentUnused = 'covers/photo-33333333-3333-4333-8333-333333333333.jpg';
+    for (const k of [used, oldUnused, recentUnused]) await r2.put(k, new ArrayBuffer(5000));
+    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 3600 * 1000);
+    r2.store.get(used)!.uploaded = threeDaysAgo;
+    r2.store.get(oldUnused)!.uploaded = threeDaysAgo;
+    await usePhotoCover(env.DB, id, used);
+    await coverUpkeep(env);
+    expect([...r2.store.keys()].sort()).toEqual([used, recentUnused].sort());
+  });
+
+  it('weekly upkeep retries unreachable covers', async () => {
+    const id = await addWork('Wonder', 'https://covers.openlibrary.org/b/id/333-M.jpg');
+    await copyCovers(env);
+    expect((await work(id))!.cover_key).toBe('retry');
+    await coverUpkeep(env);
+    expect((await work(id))!.cover_key).toBe(null);
+    expect(sent).toContainEqual({ type: 'covers' });
+  });
+});
+
+describe('cover sizes', () => {
+  it('knows Open Library’s sizes', () => {
+    expect(coverSizes('https://covers.openlibrary.org/b/id/42-M.jpg')).toEqual({
+      source: 'openlibrary',
+      normal: 'https://covers.openlibrary.org/b/id/42-M.jpg',
+      large: 'https://covers.openlibrary.org/b/id/42-L.jpg',
+    });
+    expect(coverSizes('https://books.google.com/books/content?id=x').source).toBe('googlebooks');
+    expect(coverSizes('https://books.google.com.evil.example/x').source).toBe('other');
+  });
+});

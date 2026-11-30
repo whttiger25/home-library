@@ -6,6 +6,7 @@ import { TASKS, isModelId, settingKeyForTask } from '../shared/models';
 import { AiNotConfiguredError, BudgetExceededError, ClaudeOutputError, getBudget, getTaskModels } from './claude';
 import { all, run, setSetting } from './db';
 import type { Env, Job } from './env';
+import { coverStatus, coverUpkeep, kickCovers } from './covers';
 import { setGoogleBooksKey } from './metadata';
 import { failJob, handleJob, isPermanent } from './pipeline';
 import { books } from './routes/books';
@@ -101,10 +102,18 @@ app.get('/me', async (c) => {
   });
 });
 
-/** Photos and crops for the app (session-protected). */
+/** Photos, crops and covers for the app (session-protected). */
 app.get('/img/:key{.+}', async (c) => {
   const key = decodeURIComponent(c.req.param('key'));
-  if (!key.startsWith('photos/')) return c.text('not found', 404);
+  if (!key.startsWith('photos/') && !key.startsWith('covers/')) return c.text('not found', 404);
+  if (key.startsWith('covers/')) {
+    // Cover keys are never reused (a new cover gets a new key), so the phone can keep them for good.
+    const obj = await c.env.PHOTOS.get(key);
+    if (!obj) return c.text('not found', 404);
+    return new Response(obj.body, {
+      headers: { 'Content-Type': obj.httpMetadata?.contentType ?? 'image/jpeg', 'Cache-Control': 'private, max-age=31536000, immutable' },
+    });
+  }
   // The phone may keep a copy, but must check it's still current (ETag) before using it, so a
   // replaced image is never shown stale. Unchanged images cost only a tiny "304 Not Modified".
   const obj = await c.env.PHOTOS.get(key, { onlyIf: c.req.raw.headers });
@@ -112,6 +121,16 @@ app.get('/img/:key{.+}', async (c) => {
   const headers = { ETag: obj.httpEtag, 'Cache-Control': 'private, no-cache' };
   if (!('body' in obj)) return new Response(null, { status: 304, headers });
   return new Response(obj.body, { headers: { ...headers, 'Content-Type': obj.httpMetadata?.contentType ?? 'image/jpeg' } });
+});
+
+/** How many covers are kept in our own storage, for Settings. */
+app.get('/covers/status', async (c) => c.json(await coverStatus(c.env.DB)));
+
+/** Copy any covers not copied yet (and retry unreachable ones) now, rather than waiting for the weekly job. */
+app.post('/covers/copy', async (c) => {
+  await run(c.env.DB, "UPDATE works SET cover_key = NULL WHERE cover_key = 'retry'");
+  await kickCovers(c.env);
+  return c.json(await coverStatus(c.env.DB));
 });
 
 app.get('/usage', async (c) => {
@@ -201,5 +220,6 @@ export default {
 
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(backup(env).then((k) => console.log(`backup written: ${k}`)));
+    ctx.waitUntil(coverUpkeep(env).catch((e) => console.error('cover upkeep failed:', e instanceof Error ? e.message : e)));
   },
 } satisfies ExportedHandler<Env, Job>;

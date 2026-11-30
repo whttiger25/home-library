@@ -7,13 +7,14 @@ import { callClaudeDetailed } from '../claude';
 import { all, first, parseJson, run } from '../db';
 import type { Env } from '../env';
 import { AskSchema, askPrompt } from '../prompts';
+import { COVER_COLS } from '../covers';
 
 export const find = new Hono<{ Bindings: Env }>();
 
 type CatalogRow = {
   copy_id: number; work_id: number; title: string; subtitle: string | null; authors: string; series: string | null;
   series_index: number | null; language: string | null; age_band: string | null; genre: string | null; fiction: number | null;
-  themes: string; cover_url: string | null; read_status: string | null; rating: number | null; notes: string | null; tags: string;
+  themes: string; cover_url: string | null; cover_large: string | null; read_status: string | null; rating: number | null; notes: string | null; tags: string;
   owner: string | null; loaned_to: string | null; loaned_at: string | null; wishlist: number; status: string;
   placement_id: number | null; position: number | null; shelf_total: number | null; bbox: string | null; photo_id: number | null; seen_at: string | null;
   spine_color: string | null; shelf_id: number | null; shelf: number | null; bookcase_id: number | null; bookcase: string | null;
@@ -22,7 +23,7 @@ type CatalogRow = {
 
 const CATALOG_SQL = `
   SELECT c.id AS copy_id, w.id AS work_id, w.title, w.subtitle, w.authors, w.series, w.series_index, w.language, w.age_band,
-         w.genre, w.fiction, w.themes, w.cover_url,
+         w.genre, w.fiction, w.themes, ${COVER_COLS},
          c.read_status, c.rating, c.notes, c.tags, c.owner, c.loaned_to, c.loaned_at, c.wishlist, c.status,
          p.id AS placement_id, p.position, st.shelf_total, p.bbox, p.photo_id, p.seen_at, p.spine_color,
          s.id AS shelf_id, s.idx AS shelf, b.id AS bookcase_id, b.name AS bookcase, r.id AS room_id, r.name AS room,
@@ -51,6 +52,7 @@ async function loadCatalog(db: D1Database) {
     fiction: r.fiction == null ? null : Boolean(r.fiction),
     themes: parseJson<string[]>(r.themes, []),
     cover_url: r.cover_url,
+    cover_large: r.cover_large,
     read_status: r.read_status,
     rating: r.rating,
     notes: r.notes,

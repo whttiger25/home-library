@@ -11,6 +11,7 @@ import { callClaude } from '../claude';
 import { all, first, getSetting, parseJson, run, setSetting } from '../db';
 import type { Env } from '../env';
 import { SchemesSchema, schemesPrompt } from '../prompts';
+import { COVER_COLS } from '../covers';
 
 export const organize = new Hono<{ Bindings: Env }>();
 
@@ -57,7 +58,7 @@ organize.get('/outgrown', async (c) => {
     giveaway: string | null; status: string; shelf: number | null; bookcase_id: number | null; bookcase: string | null; room: string | null; position: number | null; shelf_total: number | null;
   }>(
     c.env.DB,
-    `SELECT c.id AS copy_id, w.title, w.authors, w.cover_url, w.age_band, w.language, c.giveaway, c.status,
+    `SELECT c.id AS copy_id, w.title, w.authors, ${COVER_COLS}, w.age_band, w.language, c.giveaway, c.status,
             s.idx AS shelf, b.id AS bookcase_id, b.name AS bookcase, r.name AS room, p.position, st.shelf_total
        FROM copies c JOIN works w ON w.id = c.work_id
        LEFT JOIN placements p ON p.id = (SELECT id FROM placements y WHERE y.copy_id = c.id AND y.current = 1 ORDER BY y.seen_at DESC LIMIT 1)
@@ -336,7 +337,7 @@ organize.get('/plans/current', async (c) => {
   const books = ids.size
     ? await all<{ copy_id: number; title: string; authors: string; cover_url: string | null }>(
         db,
-        `SELECT c.id AS copy_id, w.title, w.authors, w.cover_url FROM copies c JOIN works w ON w.id = c.work_id WHERE c.id IN (${[...ids].map(() => '?').join(',')})`,
+        `SELECT c.id AS copy_id, w.title, w.authors, ${COVER_COLS} FROM copies c JOIN works w ON w.id = c.work_id WHERE c.id IN (${[...ids].map(() => '?').join(',')})`,
         ...ids,
       )
     : [];

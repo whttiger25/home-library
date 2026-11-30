@@ -1,7 +1,9 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["ES2023"],
+    "lib": [
+      "ES2023"
+    ],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "strict": true,
@@ -10,7 +12,12 @@
     "isolatedModules": true,
     "noUnusedLocals": true,
     "tsBuildInfoFile": "node_modules/.tmp/worker.tsbuildinfo",
-    "types": ["@cloudflare/workers-types"]
+    "types": [
+      "@cloudflare/workers-types"
+    ]
   },
-  "include": ["src/worker", "src/shared"]
+  "include": [
+    "src/worker",
+    "src/shared"
+  ]
 }

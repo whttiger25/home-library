@@ -3,6 +3,7 @@ import { cropBoxToPhoto, ownsBox } from '../shared/geometry';
 import { alignHalves, otherHalf, type Part } from '../shared/overlap';
 import type { Candidate } from '../shared/types';
 import { findOrCreateWork, linkPlacement, recomputePositions } from './books';
+import { copyCovers, kickCovers } from './covers';
 import { AiNotConfiguredError, BudgetExceededError, callClaude, callClaudeDetailed, imageBlock } from './claude';
 import type { Reading } from '../shared/compare';
 import { isModelId } from '../shared/models';
@@ -20,13 +21,18 @@ export async function handleJob(env: Env, job: Job): Promise<void> {
     case 'read_crop':
       return readCrop(env, job.cropId, job.baseUrl);
     case 'match':
-      return matchPlacements(env, job.placementIds);
+      await matchPlacements(env, job.placementIds);
+      return kickCovers(env);
     case 'classify':
       return classifyWorks(env, job.workIds);
     case 'compare_crop':
       return compareCrop(env, job.runId, job.baseUrl);
     case 'relookup':
-      return relookup(env, job.reviewIds);
+      await relookup(env, job.reviewIds);
+      return kickCovers(env);
+    case 'covers':
+      await copyCovers(env);
+      return;
   }
 }
 

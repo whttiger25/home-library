@@ -5,6 +5,7 @@ import { recomputePositions } from '../books';
 import { all, ensureShelves, first, insertId, parseJson, run } from '../db';
 import { dedupeHalves } from '../pipeline';
 import type { Env } from '../env';
+import { COVER_COLS } from '../covers';
 
 export const library = new Hono<{ Bindings: Env }>();
 
@@ -129,7 +130,7 @@ library.get('/bookcases/:id', async (c) => {
   }>(
     db,
     `SELECT p.id AS placement_id, p.shelf_id, p.position, p.copy_id, p.match_state, p.confidence, p.read_title, p.bbox, p.photo_id,
-            w.title, w.authors, w.cover_url, w.language, w.age_band
+            w.title, w.authors, ${COVER_COLS}, w.language, w.age_band
        FROM placements p JOIN shelves s ON s.id = p.shelf_id
        LEFT JOIN copies c ON c.id = p.copy_id LEFT JOIN works w ON w.id = c.work_id
       WHERE s.bookcase_id = ? AND p.current = 1 AND p.match_state != 'not_book'

@@ -1,7 +1,11 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "lib": [
+      "ES2023",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "jsx": "react-jsx",
@@ -11,7 +15,16 @@
     "isolatedModules": true,
     "noUnusedLocals": true,
     "tsBuildInfoFile": "node_modules/.tmp/app.tsbuildinfo",
-    "types": ["vite/client"]
+    "types": [
+      "vite/client"
+    ]
   },
-  "include": ["src/client", "src/shared", "test"]
+  "include": [
+    "src/client",
+    "src/shared",
+    "test"
+  ],
+  "exclude": [
+    "test/covers.test.ts"
+  ]
 }

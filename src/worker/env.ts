@@ -25,4 +25,5 @@ export type Job =
   | { type: 'match'; placementIds: number[] }
   | { type: 'classify'; workIds: number[] }
   | { type: 'compare_crop'; runId: number; baseUrl: string }
-  | { type: 'relookup'; reviewIds: number[] };
+  | { type: 'relookup'; reviewIds: number[] }
+  | { type: 'covers' };

@@ -6,12 +6,13 @@ import { findOrCreateWork, recomputePositions } from '../books';
 import { all, first, insertId, parseJson, run } from '../db';
 import type { Env } from '../env';
 import { CandidateBody } from './review';
+import { COVER_COLS, kickCovers, usePhotoCover } from '../covers';
 
 export const books = new Hono<{ Bindings: Env }>();
 
 const LIST_SQL = `
   SELECT c.id AS copy_id, w.id AS work_id, w.title, w.authors, w.series, w.series_index, w.language, w.age_band, w.genre,
-         w.cover_url, c.status,
+         ${COVER_COLS}, c.status,
          p.id AS placement_id, p.position, st.shelf_total, p.bbox, p.photo_id, p.seen_at,
          s.id AS shelf_id, s.idx AS shelf, b.id AS bookcase_id, b.name AS bookcase, r.id AS room_id, r.name AS room
     FROM copies c
@@ -24,7 +25,7 @@ const LIST_SQL = `
 
 type ListRow = {
   copy_id: number; work_id: number; title: string; authors: string; series: string | null; series_index: number | null;
-  language: string | null; age_band: string | null; genre: string | null; cover_url: string | null; status: string;
+  language: string | null; age_band: string | null; genre: string | null; cover_url: string | null; cover_large: string | null; status: string;
   placement_id: number | null; position: number | null; shelf_total: number | null; bbox: string | null; photo_id: number | null; seen_at: string | null;
   shelf_id: number | null; shelf: number | null; bookcase_id: number | null; bookcase: string | null; room_id: number | null; room: string | null;
 };
@@ -41,6 +42,7 @@ function toSummary(r: ListRow) {
     age_band: r.age_band,
     genre: r.genre,
     cover_url: r.cover_url,
+    cover_large: r.cover_large,
     status: r.status,
     location: r.shelf_id
       ? {
@@ -195,6 +197,8 @@ books.post('/books', async (c) => {
     .parse(await c.req.json());
   const db = c.env.DB;
   const w = await findOrCreateWork(db, body.candidate as Candidate);
+  await usePhotoCover(db, w.id, body.candidate.photo_cover);
+  c.executionCtx.waitUntil(kickCovers(c.env));
   const copyId = await insertId(db, 'INSERT INTO copies (work_id) VALUES (?)', w.id);
   if (body.shelf_id) {
     const onShelf = await all<{ id: number; position: number | null; bbox: string | null; photo_id: number | null; part: string | null }>(
@@ -246,7 +250,7 @@ books.get('/export.csv', async (c) => {
   const giveaway = c.req.query('giveaway') === '1';
   const rows = await all<ListRow & Record<string, unknown>>(
     c.env.DB,
-    `${LIST_SQL.replace('w.cover_url, c.status,', 'w.cover_url, c.status, w.isbn, w.publish_year, w.themes, c.read_status, c.rating, c.notes, c.owner, c.loaned_to,')}
+    `${LIST_SQL.replace(', c.status,', ', c.status, w.isbn, w.publish_year, w.themes, c.read_status, c.rating, c.notes, c.owner, c.loaned_to,')}
      ${giveaway ? "WHERE c.giveaway = 'give' AND c.status != 'given_away'" : ''} ORDER BY r.name, b.name, s.idx, p.position`,
   );
   const header = ['title', 'authors', 'series', 'series_index', 'language', 'age_band', 'genre', 'themes', 'isbn', 'publish_year', 'room', 'bookcase', 'shelf', 'position', 'status', 'read_status', 'rating', 'owner', 'loaned_to', 'notes'];

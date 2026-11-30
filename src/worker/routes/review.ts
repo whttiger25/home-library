@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { cleanIsbn } from '../../shared/text';
 import type { Candidate } from '../../shared/types';
 import { findOrCreateWork, linkPlacement, recomputePositions } from '../books';
+import { kickCovers, PHOTO_COVER_PREFIX, usePhotoCover } from '../covers';
 import { callClaude, imageBlock } from '../claude';
 import { all, first, parseJson, run } from '../db';
 import type { Env } from '../env';
@@ -18,6 +19,7 @@ export const CandidateBody = z.object({
   authors: z.array(z.string()).default([]),
   isbn: z.string().nullish(),
   cover_url: z.string().nullish(),
+  photo_cover: z.string().nullish(),
   publish_year: z.number().nullish(),
   language: z.string().nullish(),
   subjects: z.array(z.string()).optional(),
@@ -92,9 +94,11 @@ review.post('/review/:id/resolve', async (c) => {
   }
 
   const w = await findOrCreateWork(c.env.DB, body.candidate as Candidate);
+  await usePhotoCover(c.env.DB, w.id, body.candidate.photo_cover);
   const copyId = await linkPlacement(c.env.DB, item.placement_id, w.id);
   await resolveItem(c.env, id, `accepted: ${body.candidate.title}`);
   if (w.created) await c.env.JOBS.send({ type: 'classify', workIds: [w.id] });
+  c.executionCtx.waitUntil(kickCovers(c.env));
   return c.json({ ok: true, copy_id: copyId, work_id: w.id });
 });
 
@@ -136,7 +140,8 @@ review.get('/lookup/search', async (c) => {
 
 /** Identify a book from a cover photo (front or back). Body: image/jpeg. */
 review.post('/lookup/cover', async (c) => {
-  const key = `covers/${Date.now()}-${crypto.randomUUID()}.jpg`;
+  // Kept as a possible cover for the book chosen from it (unused ones are removed weekly).
+  const key = `${PHOTO_COVER_PREFIX}${crypto.randomUUID()}.jpg`;
   await c.env.PHOTOS.put(key, c.req.raw.body!, { httpMetadata: { contentType: 'image/jpeg' } });
   const prompt = coverPrompt();
   const r = await callClaude(c.env, {
@@ -159,7 +164,6 @@ review.post('/lookup/cover', async (c) => {
   let candidates: Candidate[] = [];
   if (fromClaude.isbn) candidates = await lookupIsbn(fromClaude.isbn);
   if (candidates.length === 0 && r.title) candidates = await findCandidates({ title: r.title, author: r.authors[0], language: r.language });
-  // Cover photos are kept only for this lookup.
-  c.executionCtx.waitUntil(c.env.PHOTOS.delete(key));
-  return c.json({ identified: fromClaude, confidence: r.confidence, age_label: r.age_label, candidates: [fromClaude, ...candidates].slice(0, 4) });
+  const withPhoto = [fromClaude, ...candidates].slice(0, 4).map((x) => ({ ...x, photo_cover: key }));
+  return c.json({ identified: fromClaude, confidence: r.confidence, age_label: r.age_label, candidates: withPhoto });
 });

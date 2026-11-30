@@ -78,7 +78,7 @@ export function BookDetail() {
         ‹ Back
       </button>
       <section className="card row top">
-        {s.cover_url ? <img className="cover" src={s.cover_url} alt="" /> : <div className="cover cover-placeholder" />}
+        {s.cover_url ? <img className="cover" src={s.cover_large ?? s.cover_url} alt="" /> : <div className="cover cover-placeholder" />}
         <div className="stack grow">
           <h1>{s.title}</h1>
           <div>{s.authors.join(', ')}</div>
