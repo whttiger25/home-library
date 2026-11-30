@@ -4,7 +4,7 @@ import type { Rect } from '../../shared/geometry';
 import { api } from '../api';
 import { reloadCatalog } from '../catalog';
 import { forgetPhoto } from '../scanQueue';
-import { PhotoHighlight } from '../components/Photo';
+import { ShelfPhoto, type Mark } from '../components/ShelfPhoto';
 
 interface Data {
   bookcase: { id: number; name: string; room: string; room_id: number; shelf_count: number; notes: string | null; rules: string | null };
@@ -24,6 +24,8 @@ export function Bookcase() {
   const nav = useNavigate();
   const [d, setD] = useState<Data | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
+  // Bumped when a book is picked from the list, so the photo scrolls into view and zooms to it.
+  const [focus, setFocus] = useState(0);
   const [dedupe, setDedupe] = useState<string | null>(null);
   const [facts, setFacts] = useState<Map<number, Fact>>(new Map());
   const loadFacts = () => api<{ shelves: Fact[] }>('/shelves').then((r) => setFacts(new Map(r.shelves.map((f) => [f.id, f]))));
@@ -31,9 +33,9 @@ export function Bookcase() {
     loadFacts();
   }, [id]);
   useEffect(() => {
-    if (selected == null) return;
-    document.querySelector('.photo-block:not(.dim)')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [selected]);
+    if (!focus) return;
+    document.querySelector('.photo-block.has-selection')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [focus]);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({ name: '', shelf_count: '', notes: '', rules: '' });
   const [error, setError] = useState<string | null>(null);
@@ -51,6 +53,7 @@ export function Bookcase() {
 
   const items = d.shelves.flatMap((s) => s.items);
   const sel = items.find((i) => i.placement_id === selected);
+  const shelfIdx = new Map(d.shelves.flatMap((s) => s.items.map((i) => [i.placement_id, s.idx] as const)));
   // Every photo the books currently come from (a split shelf has a left and a right photo; a
   // bookcase may also be photographed shelf by shelf), top shelf first, left part before right.
   const partRank: Record<string, number> = { left: 0, whole: 1, right: 2 };
@@ -136,18 +139,38 @@ export function Bookcase() {
         </form>
       )}
 
+      {shown.length > 0 && (
+        <div className="photo-key small muted">
+          <span>Tap a book to select it · pinch or double-tap to zoom</span>
+          {items.some((i) => i.match_state === 'review' && i.bbox) && (
+            <span className="row">
+              <i className="key-swatch ok" /> in catalog <i className="key-swatch review" /> needs review
+            </span>
+          )}
+        </div>
+      )}
       {shown.map((photo) => {
         const here = sel?.photo_id === photo.id;
+        const marks: Mark[] = items
+          .filter((i) => i.photo_id === photo.id && i.bbox)
+          .map((i) => ({ id: i.placement_id, box: i.bbox!, kind: i.match_state === 'review' ? 'review' : 'ok' }));
         return (
-          <div key={photo.id} className={`stack photo-block ${sel && !here ? 'dim' : ''}`}>
+          <div key={photo.id} className={`stack photo-block ${here ? 'has-selection' : ''}`}>
             {shown.length > 1 && <div className="small muted">{photoLabel(photo)}</div>}
-            <PhotoHighlight
+            <ShelfPhoto
               photoId={photo.id}
               width={photo.width}
               height={photo.height}
-              box={here ? sel!.bbox : null}
-              others={sel ? [] : items.filter((i) => i.photo_id === photo.id && i.bbox).map((i) => i.bbox!)}
+              marks={marks}
+              selected={here ? sel!.placement_id : null}
+              focus={here ? focus : 0}
+              onSelect={(pid) => {
+                // A tap in a gap only clears a selection made in this photo.
+                if (pid != null) setSelected(pid);
+                else if (here) setSelected(null);
+              }}
             />
+            {here && <SelectedBook item={sel!} shelf={shelfIdx.get(sel!.placement_id)} onClose={() => setSelected(null)} />}
           </div>
         );
       })}
@@ -187,14 +210,27 @@ export function Bookcase() {
           <ol className="shelf-items">
             {s.items.map((i) => (
               <li key={i.placement_id} className={i.placement_id === selected ? 'selected' : ''}>
-                <button className="link left" onClick={() => setSelected(i.placement_id === selected ? null : i.placement_id)}>
+                <button
+                  className="link left"
+                  onClick={() => {
+                    if (i.placement_id === selected) return setSelected(null);
+                    setSelected(i.placement_id);
+                    if (i.bbox) setFocus((f) => f + 1);
+                  }}
+                >
                   {i.title ?? <em>{i.read_title || 'Unreadable spine'}</em>}
                   {i.match_state === 'review' && <b className="badge small">review</b>}
                 </button>
-                {i.copy_id && (
-                  <Link className="small" to={`/books/${i.copy_id}`}>
-                    details
+                {i.match_state === 'review' ? (
+                  <Link className="small" to={`/review?placement=${i.placement_id}`}>
+                    review
                   </Link>
+                ) : (
+                  i.copy_id && (
+                    <Link className="small" to={`/books/${i.copy_id}`}>
+                      details
+                    </Link>
+                  )
                 )}
               </li>
             ))}
@@ -239,6 +275,41 @@ export function Bookcase() {
           ))}
         </section>
       )}
+    </div>
+  );
+}
+
+type Item = Data['shelves'][number]['items'][number];
+
+/** The card under the photo for the selected spine: what it is, and where to go next. */
+function SelectedBook({ item, shelf, onClose }: { item: Item; shelf?: number; onClose: () => void }) {
+  const review = item.match_state === 'review';
+  return (
+    <div className={`selected-book ${review ? 'review' : ''}`}>
+      <div className="grow">
+        <div>
+          {item.title ? <strong>{item.title}</strong> : <em>{item.read_title || 'Unreadable spine'}</em>}
+        </div>
+        <div className="small muted">
+          {[review ? 'needs review' : '', item.authors.join(', '), shelf != null ? `shelf ${shelf}` : '', item.position != null ? `book ${item.position} from the left` : '']
+            .filter(Boolean)
+            .join(' · ')}
+        </div>
+      </div>
+      {review ? (
+        <Link className="button primary small" to={`/review?placement=${item.placement_id}`}>
+          Review
+        </Link>
+      ) : item.copy_id ? (
+        <Link className="button primary small" to={`/books/${item.copy_id}`}>
+          Open
+        </Link>
+      ) : (
+        <span className="small muted">Still being read</span>
+      )}
+      <button className="link" aria-label="Clear selection" onClick={onClose}>
+        ✕
+      </button>
     </div>
   );
 }

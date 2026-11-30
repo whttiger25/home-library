@@ -30,6 +30,7 @@ All three phases of the PRD are built: 1 (Catalog), 2 (Search & locate) and 3 (R
 - **Find › Series:** every series in shelf order, with gaps ("Not in the catalog: #2, #4"). **Find › Authors:** authors by number of books; tap one to filter.
 - **Find › Ask:** plain-words questions in English or Spanish ("the dinosaur book with the red cover", "something light for a 5-year-old we haven't read"). Claude answers from the catalog only. It runs on Haiku by default (about a cent a question), with the catalog prompt-cached. Change the model in Settings › AI models.
 - **Spine colours:** named automatically from your photos in the browser (free, no AI), so Ask can use them.
+- **Bookcase photos:** every spine has a box: thin white for books in the catalog, dashed amber for books needing review. Tap a box to select that book (the nearest spine when zoomed out, so near misses still work) and get a card with **Open** or **Review**. Pinch, double-tap or the ⤢ button to zoom in for precise taps; picking a book in the shelf list zooms the photo to it.
 - **Locate:** the book page shows where it is, when the photo was taken (with a nudge after two weeks), and **Show me up close** opens the full-resolution, zoomable spine. Loaned books show who has them.
 - **Rescans:** a **Changes** screen (from Scan or the bookcase's photo list) shows added, moved and not-seen books. For each one not seen: *still here*, *loaned* (to whom), *given away* or *missing*. A book that turns up on another bookcase, or comes back from a loan, is matched to the same copy, never duplicated.
 

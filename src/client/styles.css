@@ -806,8 +806,114 @@ button.full {
   padding: 6px 10px;
 }
 
-.photo-block.dim {
-  opacity: 0.45;
+/* Bookcase photo: tap a spine to select it, pinch / double-tap / button to zoom. */
+.shelf-photo-stage {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #000;
+  touch-action: pan-y; /* one finger scrolls the page; pinches come to us */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  cursor: pointer;
+}
+.shelf-photo-stage.zoomed {
+  touch-action: none; /* zoomed in, one finger pans the photo */
+  cursor: grab;
+}
+.shelf-photo-content {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+}
+.shelf-photo-content img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+/* Box widths stay the same on screen at any zoom (--inv = 1 / scale). */
+.mark {
+  position: absolute;
+  pointer-events: none;
+  border-radius: calc(2px * var(--inv, 1));
+}
+.mark.ok {
+  outline: calc(1.5px * var(--inv, 1)) solid rgba(255, 255, 255, 0.7);
+}
+.mark.review {
+  outline: calc(2.5px * var(--inv, 1)) dashed #ff9f1c;
+}
+.mark.selected {
+  outline: calc(3px * var(--inv, 1)) solid var(--highlight);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+  z-index: 1;
+}
+.mark.selected.review {
+  outline-style: dashed;
+}
+.zoom-button {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 2;
+  min-height: 0;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 999px;
+  border: none;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 1.2rem;
+  line-height: 1;
+}
+.selected-book {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--card);
+  border: 2px solid var(--highlight);
+}
+.selected-book.review {
+  border-style: dashed;
+  border-color: #ff9f1c;
+}
+.selected-book .grow {
+  min-width: 0;
+}
+.selected-book .button {
+  flex-shrink: 0;
+}
+.photo-key {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.key-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 16px;
+  border-radius: 2px;
+  background: #3a3129;
+  margin: 0 2px 0 6px;
+  vertical-align: middle;
+}
+.key-swatch.ok {
+  outline: 1.5px solid #fff;
+  outline-offset: -1.5px;
+  box-shadow: 0 0 0 1px #3a3129;
+}
+.key-swatch.review {
+  outline: 2px dashed #ff9f1c;
+  outline-offset: -2px;
 }
 
 .segmented.tiny button {

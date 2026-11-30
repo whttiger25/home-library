@@ -1,5 +1,6 @@
 // Review queue: one uncertain spine at a time, with one-tap fixes and a "deeper look" pile for fallbacks.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import type { Rect } from '../../shared/geometry';
 import type { Candidate } from '../../shared/types';
 import { LANGUAGES } from '../../shared/types';
@@ -10,6 +11,7 @@ import { SpineCrop, type CropSource } from '../components/Photo';
 
 interface Item {
   id: number;
+  placement_id: number;
   reason: string;
   candidates: Candidate[];
   state: string;
@@ -38,11 +40,24 @@ export function Review({ onChange }: { onChange: () => void }) {
   const [busy, setBusy] = useState(false);
   const [relook, setRelook] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Opened from a bookcase photo (/review?placement=…): start at that spine's card.
+  const [params] = useSearchParams();
+  const wanted = useRef(Number(params.get('placement')) || null);
+  const pickTab = (t: 'open' | 'deeper') => {
+    wanted.current = null; // the reader moved on; stop jumping back to the linked card
+    setTab(t);
+  };
 
   async function load(keepIndex = true) {
     const r = await api<{ items: Item[]; counts: { open?: number; deeper?: number } }>(`/review?state=${tab}`);
     setItems(r.items);
     setCounts(r.counts);
+    if (wanted.current != null && !keepIndex) {
+      const at = r.items.findIndex((x) => x.placement_id === wanted.current);
+      if (at >= 0) return setIndex(at);
+      if (tab === 'open') return setTab('deeper'); // it may have been set aside for a deeper look
+      wanted.current = null;
+    }
     if (!keepIndex) setIndex(0);
     else setIndex((i) => Math.min(i, Math.max(0, r.items.length - 1)));
   }
@@ -82,10 +97,10 @@ export function Review({ onChange }: { onChange: () => void }) {
         <h1>Review</h1>
       </header>
       <div className="segmented">
-        <button className={tab === 'open' ? 'active' : ''} onClick={() => setTab('open')}>
+        <button className={tab === 'open' ? 'active' : ''} onClick={() => pickTab('open')}>
           Unsure ({counts.open ?? 0})
         </button>
-        <button className={tab === 'deeper' ? 'active' : ''} onClick={() => setTab('deeper')}>
+        <button className={tab === 'deeper' ? 'active' : ''} onClick={() => pickTab('deeper')}>
           Deeper look ({counts.deeper ?? 0})
         </button>
       </div>
