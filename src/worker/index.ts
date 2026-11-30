@@ -6,7 +6,7 @@ import { TASKS, isModelId, settingKeyForTask } from '../shared/models';
 import { AiNotConfiguredError, BudgetExceededError, ClaudeOutputError, getBudget, getTaskModels } from './claude';
 import { all, run, setSetting } from './db';
 import type { Env, Job } from './env';
-import { coverStatus, coverUpkeep, kickCovers } from './covers';
+import { coverStatus, coverUpkeep, kickCovers, markBlank } from './covers';
 import { setGoogleBooksKey } from './metadata';
 import { failJob, handleJob, isPermanent } from './pipeline';
 import { books } from './routes/books';
@@ -122,6 +122,9 @@ app.get('/img/:key{.+}', async (c) => {
   if (!('body' in obj)) return new Response(null, { status: 304, headers });
   return new Response(obj.body, { headers: { ...headers, 'Content-Type': obj.httpMetadata?.contentType ?? 'image/jpeg' } });
 });
+
+/** The app found this book's copied cover to be blank. */
+app.post('/covers/:workId/blank', async (c) => c.json({ ok: await markBlank(c.env, Number(c.req.param('workId'))) }));
 
 /** How many covers are kept in our own storage, for Settings. */
 app.get('/covers/status', async (c) => c.json(await coverStatus(c.env.DB)));

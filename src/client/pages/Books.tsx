@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { buildIndex, groupSeries, search } from '../../shared/search';
 import { positionText } from '../../shared/text';
+import { checkCover } from '../cover';
 import type { BookSummary, CatalogBook } from '../../shared/types';
 import { AGE_BANDS, LANGUAGES } from '../../shared/types';
 import { api } from '../api';
@@ -309,7 +310,17 @@ export function CoverGrid({ books }: { books: CatalogBook[] }) {
 function CoverTile({ book }: { book: CatalogBook }) {
   const [failed, setFailed] = useState(false);
   if (book.cover_url && !failed) {
-    return <img className="cover-tile" src={book.cover_large ?? largeCover(book.cover_url)} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />;
+    return (
+      <img
+        className="cover-tile"
+        src={book.cover_large ?? largeCover(book.cover_url)}
+        alt=""
+        loading="lazy"
+        decoding="async"
+        onError={() => setFailed(true)}
+        onLoad={(e) => checkCover(e.currentTarget, book.work_id, () => setFailed(true))}
+      />
+    );
   }
   return (
     <div className="cover-tile blank" style={book.spine_color && TILE[book.spine_color] ? { backgroundColor: TILE[book.spine_color] } : undefined}>
@@ -318,13 +329,20 @@ function CoverTile({ book }: { book: CatalogBook }) {
   );
 }
 
+/** Small cover in the list, or a placeholder (also when the cover turns out blank or broken). */
+function Thumb({ src, workId }: { src: string | null; workId: number }) {
+  const [hide, setHide] = useState(false);
+  if (!src || hide) return <div className="cover-placeholder" />;
+  return <img src={src} alt="" loading="lazy" onError={() => setHide(true)} onLoad={(e) => checkCover(e.currentTarget, workId, () => setHide(true))} />;
+}
+
 export function BookList({ books, extra }: { books: CatalogBook[]; extra?: (b: CatalogBook) => React.ReactNode }) {
   return (
     <ul className="book-list">
       {books.map((b) => (
         <li key={b.copy_id}>
           <Link to={`/books/${b.copy_id}`} className="row">
-            {b.cover_url ? <img src={b.cover_url} alt="" loading="lazy" /> : <div className="cover-placeholder" />}
+            <Thumb src={b.cover_url} workId={b.work_id} />
             <div className="grow">
               <strong>{b.title}</strong>
               <div className="muted small">

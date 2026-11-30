@@ -11,7 +11,7 @@ import { all, first, run } from './db';
 import type { Env } from './env';
 
 /** SQL columns giving the cover to show (our copy if we have one) and a larger one for the grid. */
-export const COVER_COLS = `CASE WHEN w.cover_key LIKE 'covers/%' THEN '/api/img/' || w.cover_key ELSE w.cover_url END AS cover_url,
+export const COVER_COLS = `CASE WHEN w.cover_key LIKE 'covers/%' THEN '/api/img/' || w.cover_key WHEN w.cover_key = 'blank' THEN NULL ELSE w.cover_url END AS cover_url,
          CASE WHEN w.cover_large_key LIKE 'covers/%' THEN '/api/img/' || w.cover_large_key
               WHEN w.cover_key LIKE 'covers/%' THEN '/api/img/' || w.cover_key END AS cover_large`;
 
@@ -25,7 +25,41 @@ const MIN_BYTES = 1000;
 export const PHOTO_COVER_PREFIX = 'covers/photo-';
 export const isPhotoCoverKey = (k: unknown): k is string => typeof k === 'string' && /^covers\/photo-[0-9a-f-]{36}\.jpg$/.test(k);
 
-type Fetched = { body: ArrayBuffer; type: string } | 'missing' | 'unreachable';
+type Fetched = { body: ArrayBuffer; type: string; width: number | null } | 'missing' | 'unreachable';
+
+/**
+ * Width of a JPEG from its header (no decoding, so it costs almost no CPU), or null if the file
+ * isn't a JPEG we can read.
+ */
+export function jpegWidth(buf: ArrayBuffer): number | null {
+  const b = new Uint8Array(buf);
+  if (b[0] !== 0xff || b[1] !== 0xd8) return null;
+  let i = 2;
+  while (i + 9 < b.length) {
+    if (b[i] !== 0xff) return null;
+    const marker = b[i + 1];
+    const len = (b[i + 2] << 8) | b[i + 3];
+    // Start-of-frame markers (baseline, progressive, …) hold the size; C4/C8/CC are not frames.
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return (b[i + 7] << 8) | b[i + 8];
+    i += 2 + len;
+  }
+  return null;
+}
+
+/**
+ * Google cover links to try, best first: without the fake page curl, and asking for a bigger
+ * image (Google's links default to a 128-pixel thumbnail). Not every book has every size.
+ */
+export function googleVariants(url: string): string[] {
+  const u = new URL(url);
+  u.searchParams.delete('edge');
+  const variant = (f: (p: URLSearchParams) => void) => {
+    const v = new URL(u);
+    f(v.searchParams);
+    return v.toString();
+  };
+  return [variant((p) => p.set('fife', 'w600-h900')), variant((p) => p.set('zoom', '0')), u.toString()];
+}
 
 async function fetchImage(url: string): Promise<Fetched> {
   try {
@@ -35,7 +69,7 @@ async function fetchImage(url: string): Promise<Fetched> {
     const type = r.headers.get('Content-Type') ?? '';
     if (!type.startsWith('image/')) return 'missing';
     const body = await r.arrayBuffer();
-    return body.byteLength < MIN_BYTES ? 'missing' : { body, type };
+    return body.byteLength < MIN_BYTES ? 'missing' : { body, type, width: jpegWidth(body) };
   } catch {
     return 'unreachable';
   }
@@ -49,6 +83,22 @@ export function coverSizes(url: string): { source: string; normal: string; large
   return { source: 'other', normal: url, large: null };
 }
 
+/**
+ * The largest real cover among Google's variants. Only JPEGs count: Google answers sizes it
+ * doesn't have with a small "image not available" picture in another format.
+ */
+async function bestGoogleImage(url: string): Promise<Fetched> {
+  let best: Fetched = 'missing';
+  for (const v of googleVariants(url)) {
+    const got = await fetchImage(v);
+    if (got === 'unreachable' && best === 'missing') best = 'unreachable';
+    if (typeof got === 'string' || got.width == null) continue;
+    if (typeof best === 'string' || got.width > (best.width ?? 0)) best = got;
+    if (got.width >= 400) break; // big enough for the grid
+  }
+  return best;
+}
+
 const ext = (type: string) => (type.includes('png') ? 'png' : type.includes('gif') ? 'gif' : type.includes('webp') ? 'webp' : 'jpg');
 
 /** Copy one work's cover into R2 and record it. */
@@ -59,7 +109,7 @@ async function copyCover(env: Env, work: { id: number; cover_url: string }): Pro
     await run(env.DB, "UPDATE works SET cover_key = 'none' WHERE id = ?", work.id);
     return;
   }
-  const normal = await fetchImage(sizes.normal);
+  const normal = sizes.source === 'googlebooks' ? await bestGoogleImage(sizes.normal) : await fetchImage(sizes.normal);
   if (typeof normal === 'string') {
     await run(env.DB, 'UPDATE works SET cover_key = ? WHERE id = ?', normal === 'missing' ? 'none' : 'retry', work.id);
     return;
@@ -123,7 +173,7 @@ export async function usePhotoCover(db: D1Database, workId: number, key: unknown
   const r = await db
     .prepare(
       `UPDATE works SET cover_key = ?, cover_large_key = NULL, cover_from = 'photo'
-        WHERE id = ? AND (cover_url IS NULL OR cover_key = 'none') AND (cover_key IS NULL OR cover_key IN ('none', 'retry'))`,
+        WHERE id = ? AND (cover_url IS NULL OR cover_key IN ('none', 'blank')) AND (cover_key IS NULL OR cover_key IN ('none', 'retry', 'blank'))`,
     )
     .bind(key, workId)
     .run();
@@ -145,6 +195,23 @@ export async function coverUpkeep(env: Env): Promise<void> {
     if (stale.length) await env.PHOTOS.delete(stale);
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
+}
+
+/**
+ * A copied cover the app found to be blank (e.g. Google's scan of an empty first page): stop
+ * showing it, so the book gets a plain tile, or a cover photo if one is taken. Only covers copied
+ * from the databases can be marked, never your own photos.
+ */
+export async function markBlank(env: Env, workId: number): Promise<boolean> {
+  const w = await first<{ cover_key: string | null; cover_large_key: string | null }>(
+    env.DB,
+    "SELECT cover_key, cover_large_key FROM works WHERE id = ? AND cover_key LIKE 'covers/w%'",
+    workId,
+  );
+  if (!w) return false;
+  await run(env.DB, "UPDATE works SET cover_key = 'blank', cover_large_key = NULL WHERE id = ?", workId);
+  await env.PHOTOS.delete([w.cover_key!, ...(w.cover_large_key ? [w.cover_large_key] : [])]);
+  return true;
 }
 
 /** Counts for Settings. */

@@ -6,6 +6,7 @@ import { api } from '../api';
 import { PhotoHighlight, spineViewerImage, type CropSource } from '../components/Photo';
 import { ZoomViewer } from '../components/ZoomViewer';
 import { reloadCatalog } from '../catalog';
+import { checkCover } from '../cover';
 import { locationText, shortDate } from './Books';
 
 interface Detail {
@@ -49,6 +50,7 @@ export function BookDetail() {
   const { id } = useParams();
   const nav = useNavigate();
   const [d, setD] = useState<Detail | null>(null);
+  const [blank, setBlank] = useState(false);
   const [form, setForm] = useState<Form | null>(null);
   const [editing, setEditing] = useState(false);
   const [zoom, setZoom] = useState(false);
@@ -78,7 +80,11 @@ export function BookDetail() {
         ‹ Back
       </button>
       <section className="card row top">
-        {s.cover_url ? <img className="cover" src={s.cover_large ?? s.cover_url} alt="" /> : <div className="cover cover-placeholder" />}
+        {s.cover_url && !blank ? (
+          <img className="cover" src={s.cover_large ?? s.cover_url} alt="" onLoad={(e) => checkCover(e.currentTarget, s.work_id, () => setBlank(true))} />
+        ) : (
+          <div className="cover cover-placeholder" />
+        )}
         <div className="stack grow">
           <h1>{s.title}</h1>
           <div>{s.authors.join(', ')}</div>

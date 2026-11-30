@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { COVER_COLS, copyCovers, coverSizes, coverStatus, coverUpkeep, usePhotoCover } from '../src/worker/covers';
+import { COVER_COLS, copyCovers, coverSizes, coverStatus, coverUpkeep, googleVariants, jpegWidth, markBlank, usePhotoCover } from '../src/worker/covers';
 import type { Env } from '../src/worker/env';
 
 /** Just enough of D1 for the app's helpers, on top of SQLite. */
@@ -39,7 +39,14 @@ function fakeR2() {
   };
 }
 
-const jpeg = (bytes: number) => new Response(new Uint8Array(bytes), { headers: { 'Content-Type': 'image/jpeg' } });
+/** A JPEG-shaped file of `bytes` bytes whose header says it is `width` pixels wide. */
+function jpegBytes(bytes: number, width = 128): Uint8Array {
+  const b = new Uint8Array(Math.max(bytes, 64));
+  b.set([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]); // start, then a 16-byte APP0 segment
+  b.set([0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0xc8, width >> 8, width & 0xff], 2 + 2 + 16);
+  return b;
+}
+const jpeg = (bytes: number, width = 128) => new Response(jpegBytes(bytes, width), { headers: { 'Content-Type': 'image/jpeg' } });
 
 let env: Env;
 let r2: ReturnType<typeof fakeR2>;
@@ -63,6 +70,15 @@ beforeEach(() => {
     if (url.includes('/b/id/111-')) return jpeg(url.endsWith('-L.jpg') ? 60000 : 15000); // real cover, both sizes
     if (url.includes('/b/id/222-')) return new Response(new Uint8Array(43), { headers: { 'Content-Type': 'image/gif' } }); // unknown id: 1×1 GIF
     if (url.includes('/b/id/333-')) throw new TypeError('network down');
+    if (url.includes('books.google.com') && url.includes('id=BIG')) {
+      if (url.includes('edge=curl')) throw new Error('asked for the page curl');
+      if (url.includes('fife=')) return jpeg(40000, 600); // the big size exists
+      return jpeg(9000, 128);
+    }
+    if (url.includes('books.google.com') && url.includes('id=SMALL')) {
+      if (url.includes('fife=') || url.includes('zoom=0')) return new Response(new Uint8Array(9000), { headers: { 'Content-Type': 'image/png' } }); // "image not available"
+      return jpeg(9000, 128);
+    }
     if (url.includes('books.google.com')) return jpeg(9000);
     return new Response('not found', { status: 404 });
   });
@@ -126,6 +142,66 @@ describe('copying covers into our own storage', () => {
     await Promise.all([copyCovers(env), copyCovers(env)]);
     expect(r2.store.size).toBe(8); // 4 books × 2 sizes, no extras
   });
+});
+
+describe('Google covers', () => {
+  it('asks for a bigger image without the page curl, and keeps the biggest real one', async () => {
+    const id = await addWork('Big', 'https://books.google.com/books/content?id=BIG&printsec=frontcover&img=1&zoom=1&edge=curl&source=gbs_api');
+    await copyCovers(env);
+    const w = await work(id);
+    expect(w!.cover_from).toBe('googlebooks');
+    expect(r2.store.get(w!.cover_key!)!.body.byteLength).toBe(40000);
+    expect(fetched.filter((u) => u.includes('id=BIG'))).toHaveLength(1); // big enough: stopped trying
+  });
+
+  it('ignores Google’s “image not available” answers and falls back to the thumbnail', async () => {
+    const id = await addWork('Small', 'https://books.google.com/books/content?id=SMALL&printsec=frontcover&img=1&zoom=1&edge=curl');
+    await copyCovers(env);
+    const w = await work(id);
+    expect(r2.store.get(w!.cover_key!)!.body.byteLength).toBe(9000);
+    expect(r2.store.get(w!.cover_key!)!.type).toBe('image/jpeg');
+  });
+
+  it('lists the variants best first, never with the curl', () => {
+    const v = googleVariants('https://books.google.com/books/content?id=X&printsec=frontcover&img=1&zoom=1&edge=curl&source=gbs_api');
+    expect(v.map((u) => new URL(u).searchParams.get('edge'))).toEqual([null, null, null]);
+    expect(new URL(v[0]).searchParams.get('fife')).toBe('w600-h900');
+    expect(new URL(v[1]).searchParams.get('zoom')).toBe('0');
+    expect(new URL(v[2]).searchParams.get('zoom')).toBe('1');
+  });
+
+  it('reads a JPEG’s width from its header', () => {
+    expect(jpegWidth(jpegBytes(100, 431).buffer as ArrayBuffer)).toBe(431);
+    expect(jpegWidth(new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer)).toBe(null); // a PNG
+  });
+});
+
+describe('blank covers', () => {
+  it('a cover found blank stops being shown, and its copy is removed', async () => {
+    const id = await addWork('Blank scan', 'https://covers.openlibrary.org/b/id/111-M.jpg');
+    await copyCovers(env);
+    const before = await work(id);
+    expect(await markBlank(env, id)).toBe(true);
+    expect(await work(id)).toMatchObject({ cover_key: 'blank', cover_url: null, cover_large: null });
+    expect(r2.store.has(before!.cover_key!)).toBe(false);
+    expect(r2.store.has(before!.cover_large_key!)).toBe(false);
+  });
+
+  it('a cover photo can then replace it', async () => {
+    const id = await addWork('Blank scan', 'https://covers.openlibrary.org/b/id/111-M.jpg');
+    await copyCovers(env);
+    await markBlank(env, id);
+    const photo = 'covers/photo-0f8fad5b-d9cb-469f-a165-70867728950e.jpg';
+    expect(await usePhotoCover(env.DB, id, photo)).toBe(true);
+    expect((await work(id))!.cover_url).toBe(`/api/img/${photo}`);
+  });
+
+  it('your own cover photos are never marked blank', async () => {
+    const id = await addWork('Mine', null);
+    await usePhotoCover(env.DB, id, 'covers/photo-0f8fad5b-d9cb-469f-a165-70867728950e.jpg');
+    expect(await markBlank(env, id)).toBe(false);
+  });
+
 });
 
 describe('cover photos from Deeper look', () => {
