@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { cleanIsbn } from '../../shared/text';
 import type { Candidate } from '../../shared/types';
 import { findOrCreateWork, linkPlacement, recomputePositions } from '../books';
-import { kickCovers, PHOTO_COVER_PREFIX, usePhotoCover } from '../covers';
+import { hasCover, kickCovers, PHOTO_COVER_PREFIX, usePhotoCover } from '../covers';
 import { callClaude, imageBlock } from '../claude';
 import { all, first, parseJson, run } from '../db';
 import type { Env } from '../env';
@@ -99,7 +99,8 @@ review.post('/review/:id/resolve', async (c) => {
   await resolveItem(c.env, id, `accepted: ${body.candidate.title}`);
   if (w.created) await c.env.JOBS.send({ type: 'classify', workIds: [w.id] });
   c.executionCtx.waitUntil(kickCovers(c.env));
-  return c.json({ ok: true, copy_id: copyId, work_id: w.id });
+  // No cover anywhere yet: the app offers to photograph it while it's in your hand.
+  return c.json({ ok: true, copy_id: copyId, work_id: w.id, has_cover: await hasCover(c.env.DB, w.id) });
 });
 
 /** Search the book databases again for every open review item that has a readable title. */

@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { COVER_COLS, copyCovers, coverSizes, coverStatus, coverUpkeep, findMissingCover, googleVariants, jpegWidth, markBlank, removePhotoCover, searchCovers, setPhotoCover, usePhotoCover } from '../src/worker/covers';
+import { COVER_COLS, copyCovers, hasCover, coverSizes, coverStatus, coverUpkeep, findMissingCover, googleVariants, jpegWidth, markBlank, removePhotoCover, searchCovers, setPhotoCover, usePhotoCover } from '../src/worker/covers';
 import type { Env } from '../src/worker/env';
 
 /** Just enough of D1 for the app's helpers, on top of SQLite. */
@@ -363,5 +363,22 @@ describe('your own cover photo for a book', () => {
     const id = await addWork('Matilda', 'https://covers.openlibrary.org/b/id/111-M.jpg');
     await copyCovers(env);
     expect(await removePhotoCover(env, id)).toBe(false);
+  });
+});
+
+describe('does a book have a cover? (decides the review prompt)', () => {
+  it('yes with a database cover (even before it is copied) or your photo; no when none, missing or blank', async () => {
+    const db = await addWork('Matilda', 'https://covers.openlibrary.org/b/id/111-M.jpg');
+    expect(await hasCover(env.DB, db)).toBe(true);
+    const none = await addWork('Hemma hos mig', null);
+    expect(await hasCover(env.DB, none)).toBe(false);
+    await setPhotoCover(env, none, new ArrayBuffer(20000));
+    expect(await hasCover(env.DB, none)).toBe(true);
+    const missing = await addWork('Coraline', 'https://covers.openlibrary.org/b/id/222-M.jpg');
+    await copyCovers(env);
+    expect(await hasCover(env.DB, missing)).toBe(false);
+    expect(await hasCover(env.DB, db)).toBe(true);
+    await markBlank(env, db);
+    expect(await hasCover(env.DB, db)).toBe(false);
   });
 });

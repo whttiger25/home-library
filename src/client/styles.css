@@ -1148,3 +1148,13 @@ details summary {
   white-space: normal;
   font-size: 0.85rem;
 }
+.cover-ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  border-left: 4px solid var(--accent);
+}
+.cover-ask .grow {
+  min-width: 200px;
+}

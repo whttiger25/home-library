@@ -175,7 +175,8 @@ export async function kickCovers(env: Env): Promise<void> {
 // ------------------------------------------------------------------ finding missing covers
 
 /** Books with no cover to show: none from the databases, or one that was missing or blank (never your own photo). */
-const MISSING = "(cover_url IS NULL OR cover_key IN ('none', 'blank')) AND (cover_key IS NULL OR cover_key NOT LIKE 'covers/%')";
+// COALESCE: a NULL cover_key must count as "no" here, not SQL's "unknown".
+const MISSING = "(cover_url IS NULL OR COALESCE(cover_key, '') IN ('none', 'blank')) AND COALESCE(cover_key, '') NOT LIKE 'covers/%'";
 const SEARCH_PER_JOB = 3; // each search makes up to ~11 outside requests; the free plan allows 50 per job
 
 type SearchWork = { id: number; title: string; authors: string; isbn: string | null; ol_key: string | null; language: string | null; cover_url: string | null };
@@ -240,6 +241,12 @@ export async function searchCovers(env: Env): Promise<{ searched: number; found:
   }
   if (claimed.length) await kickCovers(env); // copy what was found, or search the next few
   return { searched: claimed.length, found };
+}
+
+/** True when the book has a cover to show (from the databases, still being copied, or your photo). */
+export async function hasCover(db: D1Database, workId: number): Promise<boolean> {
+  const w = await first<{ ok: number }>(db, `SELECT NOT (${MISSING}) AS ok FROM works WHERE id = ?`, workId);
+  return Boolean(w?.ok);
 }
 
 /** Search again for every book still without a cover (e.g. after the databases have added some). */

@@ -7,6 +7,7 @@ import { LANGUAGES } from '../../shared/types';
 import { api } from '../api';
 import { reloadCatalog } from '../catalog';
 import { CandidateList, FallbackPanel } from '../components/Lookup';
+import { CoverPhotoButton } from '../components/CoverPhoto';
 import { SpineCrop, type CropSource } from '../components/Photo';
 
 interface Item {
@@ -40,6 +41,8 @@ export function Review({ onChange }: { onChange: () => void }) {
   const [busy, setBusy] = useState(false);
   const [relook, setRelook] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // After accepting a book that has no cover anywhere: offer a photo while it's in your hand.
+  const [coverAsk, setCoverAsk] = useState<{ copyId: number; title: string } | null>(null);
   // Opened from a bookcase photo (/review?placement=…): start at that spine's card.
   const [params] = useSearchParams();
   const wanted = useRef(Number(params.get('placement')) || null);
@@ -80,7 +83,9 @@ export function Review({ onChange }: { onChange: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      await api(`/review/${item.id}/resolve`, { method: 'POST', json: body });
+      const r = await api<{ copy_id?: number; has_cover?: boolean }>(`/review/${item.id}/resolve`, { method: 'POST', json: body });
+      const accepted = (body as { action?: string; candidate?: { title?: string } }).candidate;
+      setCoverAsk(r.copy_id && r.has_cover === false && accepted?.title ? { copyId: r.copy_id, title: accepted.title } : null);
       await load();
       onChange();
       reloadCatalog();
@@ -96,6 +101,20 @@ export function Review({ onChange }: { onChange: () => void }) {
       <header className="page-head">
         <h1>Review</h1>
       </header>
+      {coverAsk && (
+        <div className="card cover-ask">
+          <div className="grow">
+            <strong>{coverAsk.title}</strong> has no cover in the book databases.
+            <div className="small muted">Photograph it now while it’s in your hand? (The app will also keep looking.)</div>
+          </div>
+          <div className="row">
+            <CoverPhotoButton copyId={coverAsk.copyId} label="📷 Add cover" className="primary small" onDone={() => setCoverAsk(null)} />
+            <button className="link small" onClick={() => setCoverAsk(null)}>
+              Skip
+            </button>
+          </div>
+        </div>
+      )}
       <div className="segmented">
         <button className={tab === 'open' ? 'active' : ''} onClick={() => pickTab('open')}>
           Unsure ({counts.open ?? 0})
