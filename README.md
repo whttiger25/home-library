@@ -8,13 +8,19 @@ All three phases of the PRD are built: 1 (Catalog), 2 (Search & locate) and 3 (R
 
 - **Scan:** photograph a whole bookcase or a single shelf, describe it in plain words, confirm the room/bookcase/shelf chips, and upload. You can keep taking photos while earlier ones process.
 - **Read:** Claude finds the shelves, then reads each shelf at full resolution (the phone crops the original photo shelf by shelf so thin spines stay legible). Spanish books are read as printed and tagged as Spanish.
-- **Look up:** each spine is matched against Open Library, with Google Books as a fallback (searched in Spanish for Spanish titles). Confident matches are added automatically.
-- **Review:** anything uncertain goes to the review queue, one card at a time, showing the spine cut from your photo. Fix it with one tap, search, mark it "not a book", or send it to **Deeper look**, where you can work through a stack of pulled books by **cover photo, barcode photo, or ISBN**.
+- **Look up:** each spine is matched against Open Library, with Google Books as a fallback (searched in Spanish for Spanish titles). Matching copes with how spines are printed:
+  - author/illustrator credits ("Donaldson/Scheffler", "X & Y", "illustrated by…") are searched by the main author
+  - titles match when the spine leaves out the subtitle, or the database puts the series and volume in front ("Marcus Pocus 3. La maldición de los elfos")
+  - spin-offs (sticker and activity books) are ranked below the real book
+  - ISBNs are tried in both 10- and 13-digit forms, including Open Library's edition records
+- **Auto-add:** a book is added without asking when Claude read it confidently and the match scores 0.85 or more, or when the reading was medium-confidence but the title matches almost exactly (≥ 0.95) *and* the spine's author agrees. Everything else goes to review.
+- **Review:** anything uncertain goes to the review queue, one card at a time, showing the spine cut from your photo. Fix it with one tap, search, mark it "not a book", or send it to **Deeper look**, where you can work through a stack of pulled books by **cover photo, barcode photo, or ISBN**. **Look up again** reruns the database search on a card (after a fix to the matching, or when a database was busy); if a database refused or timed out, the card says so.
+- **Interrupted uploads:** if the phone stops sending a photo's shelf sections (e.g. the app was closed mid-upload), the Scan screen shows it as interrupted, with **Delete** to remove it so you can upload again.
 - **Classify:** language, genre, themes, age band (board, picture, early reader, chapter, middle grade, YA, adult) and size.
 - **Catalog:** browse and filter by room, bookcase or language; book pages show the location with the spine highlighted on the photo (tap to zoom), plus optional fields (read status, rating, notes, tags, owner, loaned to, condition, value, wishlist). Export everything to CSV.
 - **Rescans:** photographing a bookcase again updates it. Books seen again keep their notes and ratings; books no longer seen drop off the shelf. Deleting a photo undoes what it changed.
-- **Models per task:** Settings › AI models picks Opus 5.5, Sonnet 5.5 or Haiku 5.5 for each job (reading spines, finding shelves, cover photos, classifying, understanding descriptions). Changes apply immediately, no redeploy.
-- **Model comparison:** on any finished photo (Bookcase › Photos › Compare models), re-read its shelves with Opus, Sonnet and Haiku side by side. Each is scored against your reviewed catalog (correct, confidently wrong, missed, cost, time), with the spines where they disagree. The catalog is not changed; costs show up as "Model comparison" in Settings.
+- **Models per task:** Settings › AI models picks Opus 5.5, Sonnet 5.5 or Haiku 5.5 for each job (reading spines, finding shelves, cover photos, classifying, understanding descriptions, Ask, reorganisation plans). Changes apply immediately, no redeploy.
+- **Model comparison:** on any finished photo (Bookcase › Photos › Compare models), re-read its shelves with Opus, Sonnet and Haiku side by side. Each is scored against your reviewed catalog (correct, confidently wrong, missed, cost, time), with the spines where they disagree. The catalog is not changed; costs show up as "Model comparison" in Settings. Earlier runs can be reopened from **Settings › Model comparisons**.
 - **Costs:** every Claude call is logged with its cost and model. Settings shows spend this month, with an alert level and a hard cap ($5 / $10 by default).
 - **Backups:** a weekly scheduled job saves the whole catalog as JSON in R2 (last 8 kept). D1 Time Travel can also restore the database to any point in the last 7 days.
 
@@ -38,8 +44,9 @@ All three phases of the PRD are built: 1 (Catalog), 2 (Search & locate) and 3 (R
 
 If a shelf (or a whole bookcase) is too wide for one photo, photograph it in two parts: on the confirm step choose **Left part** or **Right part** (or say "left side" / "right side" in the description). Let the photos overlap by a few books.
 
-- Once both parts are read, the app matches the end of the left photo to the start of the right photo by the *sequence* of titles and keeps one sighting of each shared book, before anything is matched or sent to review. Two genuine copies side by side are not merged.
-- Positions run across the whole shelf, left part first; "Show me" uses whichever photo the book is in.
+- Once both parts are read, the app matches the end of the left photo to the start of the right photo by the *sequence* of titles and keeps one sighting of each shared book, before anything is matched or sent to review. The alignment tolerates a book read in one photo and missed in the other. Two genuine copies side by side are not merged.
+- If duplicates slipped through anyway (e.g. from photos taken before this matching existed), **Check for duplicates** on the bookcase page finds books seen in both parts and offers to merge them.
+- Positions run across the whole shelf, left part first; "Show me" uses whichever photo the book is in. The bookcase page shows every photo, both parts included.
 - Rescanning one part only affects that part. A whole-width photo replaces both.
 - Usually one landscape photo of the whole shelf is enough: the app already splits wide shelves into full-resolution sections itself.
 
@@ -62,14 +69,21 @@ Code map:
 
 | Path | What |
 | --- | --- |
-| `src/client/` | React app (pages, components, in-browser image work, background upload queue) |
-| `src/worker/index.ts` | API entry, auth, images, usage, queue + cron handlers |
-| `src/worker/routes/` | scan, library, review/lookup, books |
-| `src/worker/pipeline.ts` | background jobs: read spines, match, classify, finish photo |
+| `src/client/pages/` | Library, Bookcase, Scan, Review, Find (`Books.tsx`), BookDetail, AddBook, Changes, Organize, Compare, Settings, Login |
+| `src/client/components/` | photo + spine highlight, zoom viewer, lookup search |
+| `src/client/image.ts`, `scanQueue.ts` | in-browser resize/crop, background upload queue |
+| `src/client/catalog.ts` | whole catalog cached on the phone for instant search |
+| `src/client/api.ts`, `access.tsx` | API calls; view-only blocking and notice |
+| `src/worker/index.ts` | API entry, auth, view-only guard, images, usage, settings, queue + cron handlers |
+| `src/worker/auth.ts` | signed session tokens (household or viewer) |
+| `src/worker/routes/` | `scan`, `library` (incl. duplicate check), `review` (lookup), `books`, `find` (Ask), `organize` (outgrown, plans), `compare` |
+| `src/worker/pipeline.ts` | background jobs: read spines, merge left/right parts, match, classify, finish photo |
+| `src/worker/metadata.ts` | Open Library / Google Books search, ISBN lookup, scoring, auto-add rule |
+| `src/worker/books.ts` | works, copies and placements; rescans reuse copies |
 | `src/worker/prompts.ts` | every Claude prompt and its output schema |
 | `src/worker/claude.ts` | the one Claude client: per-task model, budget check, streaming, structured output, usage logging |
-| `src/shared/` | geometry (crop planning, coordinate mapping), text matching, prices, types |
-| `migrations/` | D1 schema |
+| `src/shared/` | `geometry` (crops, coordinates), `text` (matching, ISBNs, author credits), `search`, `color`, `overlap` (left/right alignment), `planner` (placement + moving plan), `compare`, `models`, `cost`, `types` |
+| `migrations/` | D1 schema (apply in order) |
 
 ## Deploy (one time)
 
@@ -88,7 +102,7 @@ npx wrangler r2 bucket create home-library-photos
 npx wrangler queues create home-library-jobs
 ```
 
-Copy the `database_id` printed by the first command into `wrangler.jsonc` (replace the `0000…` placeholder).
+Copy the `database_id` printed by the first command into `wrangler.jsonc`. (This repo's `wrangler.jsonc` already holds the ID of the live database; a fresh deploy to another account needs its own.)
 
 Set the secrets. You'll be prompted for each value, so nothing ends up in code or chat:
 
@@ -101,7 +115,7 @@ npx wrangler secret put ANTHROPIC_API_KEY
 - `HOUSEHOLD_PASSWORD`: the shared password you'll type on each phone.
 - `SESSION_SECRET`: any long random string (e.g. the output of `openssl rand -base64 32`). It signs login cookies and image links.
 - `ANTHROPIC_API_KEY`: a new key just for this project, from the Anthropic Console. The app runs without it, but scanning stays off.
-- Optional: `GOOGLE_BOOKS_API_KEY`, a free key that avoids Google Books' anonymous rate limits.
+- Optional but recommended: `GOOGLE_BOOKS_API_KEY`, a free key (restrict it to the Books API). Without it Google Books often refuses requests from Cloudflare's shared addresses (HTTP 429), and lookups rely on Open Library alone.
 - Optional: `GUEST_PASSWORD`, a second, **view-only** password (see below).
 
 Then build, apply the database schema, and deploy:
@@ -112,7 +126,9 @@ npm run deploy
 
 The app will be at `https://home-library.<your-subdomain>.workers.dev`. On the iPhone, open it in Safari → Share → **Add to Home Screen**.
 
-Later updates are just `npm run deploy`. (The live app deploys automatically from `main` through Cloudflare Workers Builds. A change that adds a migration needs `npm run db:migrate:remote` first.)
+### Updates
+
+The live app deploys automatically from `main` through Cloudflare Workers Builds: push to `main` and it's live in a minute or two. Workers Builds doesn't touch the database, so **a change that adds a file to `migrations/` needs `npm run db:migrate:remote` before it's pushed** (the new code expects the new columns). Running `npm run deploy` by hand also works, and applies migrations itself.
 
 ## View-only password (demo mode)
 
@@ -124,7 +140,8 @@ This is enforced by the server, not just the app: a view-only session is a signe
 
 1. **Scan** → Take photo → describe it → check the chips → **Upload and read**. Tips: stand back to fit the whole bookcase, hold the phone level, avoid lamps reflecting on glossy spines. If a shelf comes out badly, rescan just that shelf ("Bookcase #1 Hannah's room, shelf 3").
 2. **Review** → work through the "Unsure" cards. For thin picture books with blank spines, tap **Deeper look later**, then pull them all off the shelf and use the Deeper look tab to identify each one by cover or barcode; they're listed in shelf order.
-3. **Books** → search, filter, open a book to see where it is.
+3. **Find** → search, filter, browse series and authors, or Ask in plain words; open a book to see where it is.
+4. **Organize** → set the reader's age in Settings, sort out outgrown books, then ask for a reorganisation and follow the moving plan.
 
 ## Local development
 
@@ -137,7 +154,8 @@ npm run dev                           # http://localhost:5173 (Worker, D1, R2 an
 ### Tests
 
 ```bash
-npm test                              # unit tests (geometry, matching, ISBNs, costs, auth)
+npm test                              # unit tests: geometry, matching, lookups and ISBNs, search, colours,
+                                      # left/right alignment, planner, comparisons, costs, auth/view-only
 npm run typecheck
 ```
 
@@ -145,7 +163,8 @@ End-to-end test of the whole scan → review → catalog flow, without spending 
 
 ```bash
 node test/e2e/mock-claude.mjs &       # fake Claude on :4010
-# in .dev.vars: ANTHROPIC_API_KEY=anything and ANTHROPIC_BASE_URL=http://127.0.0.1:4010
+# in .dev.vars: ANTHROPIC_API_KEY=anything, ANTHROPIC_BASE_URL=http://127.0.0.1:4010,
+# and GUEST_PASSWORD=<anything> so the view-only checks run
 npm run dev &
 BASE=http://localhost:5173 PASSWORD=<your local password> node test/e2e/api-flow.mjs path/to/any-photo.jpg
 ```
@@ -154,13 +173,14 @@ BASE=http://localhost:5173 PASSWORD=<your local password> node test/e2e/api-flow
 
 | Setting | Where | Default |
 | --- | --- | --- |
-| Claude model per task | Settings screen › AI models (defaults in `src/shared/models.ts`) | Opus 5.5 for spines, shelves and covers; Haiku 5.5 for classifying and descriptions |
+| Claude model per task | Settings screen › AI models (defaults in `src/shared/models.ts`) | Opus 5.5 for spines, shelves, covers and reorganisation plans; Haiku 5.5 for classifying, descriptions and Ask |
+| Reader's age / reading level | Settings screen › Reader | not set (Outgrown needs it) |
 | Monthly alert / hard cap | Settings screen (or `MONTHLY_ALERT_USD` / `MONTHLY_CAP_USD`) | $5 / $10 |
 | Backup schedule | `triggers.crons` in `wrangler.jsonc` | Sundays 09:17 UTC |
 | Prices used for cost tracking | `src/shared/cost.ts` | Anthropic list prices |
 
-## Known limits in Phase 1
+## Known limits
 
-- Search is plain text matching; typo-tolerant search, series browsing and natural-language "Ask" arrive in Phase 2.
-- Rescans update locations, but the "what moved / what's missing" summary screen is Phase 2.
-- Reorganization suggestions and the outgrown/give-away view are Phase 3. Bookcase "rules" can already be written down on the bookcase edit screen.
+- An upload needs the app open until the photo's shelf sections are sent; if it's interrupted, delete it on the Scan screen and upload again.
+- Thin picture books with blank spines can't be read from a shelf photo; use Deeper look (cover, barcode or ISBN).
+- Ask and reorganisation plans only know what's in the catalog; books that were never scanned aren't considered.
