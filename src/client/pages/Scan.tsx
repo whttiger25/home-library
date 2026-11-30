@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { PhotoProgress } from '../../shared/types';
 import { ApiError, api } from '../api';
-import { dismissJob, partLabel, resumeScan, startScan, useLocalJobs, type ScanTarget } from '../scanQueue';
+import { dismissJob, forgetPhoto, partLabel, resumeScan, startScan, useLocalJobs, type ScanTarget } from '../scanQueue';
 import { reloadCatalog } from '../catalog';
 import { useLibrary } from './Library';
 
@@ -286,7 +286,7 @@ function Progress() {
         const busy = p.status === 'reading' || (handedOff.has(p.id) && p.status !== 'ready' && p.status !== 'failed');
         const interrupted = (p.status === 'uploaded' || p.status === 'layout_done') && !handedOff.has(p.id);
         return (
-          <div key={p.id} className="card row">
+          <div key={p.id} className="card row wrap">
             <div className="grow">
               <strong>
                 {p.room} › {p.bookcase}
@@ -305,6 +305,24 @@ function Progress() {
                 }}
               >
                 Retry
+              </button>
+            )}
+            {(interrupted || p.status === 'failed') && (
+              <button
+                className="danger"
+                onClick={async () => {
+                  if (!confirm('Delete this unfinished photo? (Use this if you already uploaded it again.)')) return;
+                  try {
+                    await api(`/photos/${p.id}`, { method: 'DELETE' });
+                    forgetPhoto(p.id);
+                    setPhotos((list) => list.filter((x) => x.id !== p.id));
+                    reloadCatalog();
+                  } catch {
+                    /* not deleted (e.g. view-only demo) */
+                  }
+                }}
+              >
+                Delete
               </button>
             )}
             {p.status === 'ready' && p.replaced > 0 && (
