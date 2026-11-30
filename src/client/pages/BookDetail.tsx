@@ -7,6 +7,7 @@ import { PhotoHighlight, spineViewerImage, type CropSource } from '../components
 import { ZoomViewer } from '../components/ZoomViewer';
 import { reloadCatalog } from '../catalog';
 import { checkCover } from '../cover';
+import { CoverPhotoButton } from '../components/CoverPhoto';
 import { locationText, shortDate } from './Books';
 
 interface Detail {
@@ -80,11 +81,36 @@ export function BookDetail() {
         ‹ Back
       </button>
       <section className="card row top">
-        {s.cover_url && !blank ? (
-          <img className="cover" src={s.cover_large ?? s.cover_url} alt="" onLoad={(e) => checkCover(e.currentTarget, s.work_id, () => setBlank(true))} />
-        ) : (
-          <div className="cover cover-placeholder" />
-        )}
+        <div className="stack cover-column">
+          {s.cover_url && !blank ? (
+            <img className="cover" src={s.cover_large ?? s.cover_url} alt="" onLoad={(e) => checkCover(e.currentTarget, s.work_id, () => setBlank(true))} />
+          ) : (
+            <div className="cover cover-placeholder" />
+          )}
+          <div className="cover-actions">
+            <CoverPhotoButton
+              copyId={s.copy_id}
+              label={s.cover_url && !blank ? '📷 Replace' : '📷 Add cover'}
+              className="small"
+              onDone={() => {
+                setBlank(false);
+                load();
+              }}
+            />
+            {d.work.cover_from === 'photo' && (
+              <button
+                className="link small"
+                onClick={async () => {
+                  await api(`/books/${s.copy_id}/cover`, { method: 'DELETE' });
+                  reloadCatalog();
+                  load();
+                }}
+              >
+                Remove photo
+              </button>
+            )}
+          </div>
+        </div>
         <div className="stack grow">
           <h1>{s.title}</h1>
           <div>{s.authors.join(', ')}</div>

@@ -5,6 +5,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { buildIndex, groupSeries, search } from '../../shared/search';
 import { positionText } from '../../shared/text';
 import { checkCover } from '../cover';
+import { CoverPhotoButton } from '../components/CoverPhoto';
 import type { BookSummary, CatalogBook } from '../../shared/types';
 import { AGE_BANDS, LANGUAGES } from '../../shared/types';
 import { api } from '../api';
@@ -46,8 +47,9 @@ interface Filters {
   owner: string;
   status: string;
   author: string;
+  cover: string;
 }
-const FILTER_KEYS: (keyof Filters)[] = ['room', 'bookcase', 'language', 'age', 'genre', 'fiction', 'read', 'owner', 'status', 'author'];
+const FILTER_KEYS: (keyof Filters)[] = ['room', 'bookcase', 'language', 'age', 'genre', 'fiction', 'read', 'owner', 'status', 'author', 'cover'];
 
 function applyFilters(books: CatalogBook[], f: Filters): CatalogBook[] {
   return books.filter((b) => {
@@ -60,6 +62,7 @@ function applyFilters(books: CatalogBook[], f: Filters): CatalogBook[] {
     if (f.read && (f.read === 'none' ? b.read_status : b.read_status !== f.read)) return false;
     if (f.owner && (b.owner ?? '') !== f.owner) return false;
     if (f.author && !b.authors.includes(f.author)) return false;
+    if (f.cover && (f.cover === 'missing') !== !b.cover_url) return false;
     switch (f.status) {
       case 'on_shelf':
         return !!b.location && b.status === 'on_shelf';
@@ -224,6 +227,10 @@ function SearchTab({ books, review, params, setParam }: { books: CatalogBook[]; 
             ['not_seen', 'Not seen in latest photo'],
             ['missing', 'Missing (30+ days)'],
           ])}
+          {select('cover', 'Cover', [
+            ['missing', 'No cover'],
+            ['has', 'Has a cover'],
+          ])}
           {filters.author && (
             <button onClick={() => setParam('author', '')}>
               Author: {filters.author} ✕
@@ -250,7 +257,14 @@ function SearchTab({ books, review, params, setParam }: { books: CatalogBook[]; 
           <a href="/api/export.csv">Export CSV</a>
         </span>
       </div>
-      {view === 'covers' ? <CoverGrid books={results.slice(0, shown)} /> : <BookList books={results.slice(0, shown)} />}
+      {filters.cover === 'missing' && view === 'list' && results.length > 0 && (
+        <p className="small muted">Tip: sort by Location for one pass round the house. 📷 opens the camera; your photo becomes the cover.</p>
+      )}
+      {view === 'covers' ? (
+        <CoverGrid books={results.slice(0, shown)} />
+      ) : (
+        <BookList books={results.slice(0, shown)} action={filters.cover === 'missing' ? (b) => <CoverPhotoButton copyId={b.copy_id} label="📷" className="small" /> : undefined} />
+      )}
       {results.length > shown && <button onClick={() => setShown(shown + 200)}>Show more</button>}
     </>
   );
@@ -336,11 +350,11 @@ function Thumb({ src, workId }: { src: string | null; workId: number }) {
   return <img src={src} alt="" loading="lazy" onError={() => setHide(true)} onLoad={(e) => checkCover(e.currentTarget, workId, () => setHide(true))} />;
 }
 
-export function BookList({ books, extra }: { books: CatalogBook[]; extra?: (b: CatalogBook) => React.ReactNode }) {
+export function BookList({ books, extra, action }: { books: CatalogBook[]; extra?: (b: CatalogBook) => React.ReactNode; action?: (b: CatalogBook) => React.ReactNode }) {
   return (
     <ul className="book-list">
       {books.map((b) => (
-        <li key={b.copy_id}>
+        <li key={b.copy_id} className={action ? 'with-action' : undefined}>
           <Link to={`/books/${b.copy_id}`} className="row">
             <Thumb src={b.cover_url} workId={b.work_id} />
             <div className="grow">
@@ -358,6 +372,7 @@ export function BookList({ books, extra }: { books: CatalogBook[]; extra?: (b: C
               </div>
             </div>
           </Link>
+          {action?.(b)}
         </li>
       ))}
     </ul>

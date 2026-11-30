@@ -6,7 +6,7 @@ import { TASKS, isModelId, settingKeyForTask } from '../shared/models';
 import { AiNotConfiguredError, BudgetExceededError, ClaudeOutputError, getBudget, getTaskModels } from './claude';
 import { all, run, setSetting } from './db';
 import type { Env, Job } from './env';
-import { coverStatus, coverUpkeep, kickCovers, markBlank } from './covers';
+import { coverStatus, coverUpkeep, kickCovers, markBlank, researchMissingCovers } from './covers';
 import { setGoogleBooksKey } from './metadata';
 import { failJob, handleJob, isPermanent } from './pipeline';
 import { books } from './routes/books';
@@ -130,6 +130,12 @@ app.post('/covers/:workId/blank', async (c) => c.json({ ok: await markBlank(c.en
 app.get('/covers/status', async (c) => c.json(await coverStatus(c.env.DB)));
 
 /** Copy any covers not copied yet (and retry unreachable ones) now, rather than waiting for the weekly job. */
+/** Search the book databases again for every book still without a cover. */
+app.post('/covers/search', async (c) => {
+  await researchMissingCovers(c.env);
+  return c.json(await coverStatus(c.env.DB));
+});
+
 app.post('/covers/copy', async (c) => {
   await run(c.env.DB, "UPDATE works SET cover_key = NULL WHERE cover_key = 'retry'");
   await kickCovers(c.env);

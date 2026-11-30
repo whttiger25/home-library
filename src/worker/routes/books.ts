@@ -6,7 +6,7 @@ import { findOrCreateWork, recomputePositions } from '../books';
 import { all, first, insertId, parseJson, run } from '../db';
 import type { Env } from '../env';
 import { CandidateBody } from './review';
-import { COVER_COLS, kickCovers, usePhotoCover } from '../covers';
+import { COVER_COLS, kickCovers, removePhotoCover, setPhotoCover, usePhotoCover } from '../covers';
 
 export const books = new Hono<{ Bindings: Env }>();
 
@@ -267,4 +267,22 @@ books.get('/export.csv', async (c) => {
   return new Response(lines.join('\n'), {
     headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="home-library-${giveaway ? 'give-away-' : ''}${new Date().toISOString().slice(0, 10)}.csv"` },
   });
+});
+
+/** Use a photo you took (JPEG, cropped on the phone) as this book's cover. */
+books.post('/books/:id/cover', async (c) => {
+  const copy = await first<{ work_id: number }>(c.env.DB, 'SELECT work_id FROM copies WHERE id = ?', Number(c.req.param('id')));
+  if (!copy) return c.json({ error: 'not found' }, 404);
+  if (!(c.req.header('Content-Type') ?? '').startsWith('image/jpeg')) return c.json({ error: 'Send the cover as a JPEG.' }, 400);
+  const body = await c.req.arrayBuffer();
+  if (body.byteLength < 1000 || body.byteLength > 5_000_000) return c.json({ error: 'That photo is too small or too large.' }, 400);
+  const key = await setPhotoCover(c.env, copy.work_id, body);
+  return c.json({ ok: true, cover_url: `/api/img/${key}` });
+});
+
+/** Remove your cover photo, going back to the database cover if there is one. */
+books.delete('/books/:id/cover', async (c) => {
+  const copy = await first<{ work_id: number }>(c.env.DB, 'SELECT work_id FROM copies WHERE id = ?', Number(c.req.param('id')));
+  if (!copy) return c.json({ error: 'not found' }, 404);
+  return c.json({ ok: await removePhotoCover(c.env, copy.work_id) });
 });

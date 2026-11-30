@@ -7,8 +7,11 @@
 //
 // A cover photo taken in Deeper look is kept too, and becomes the cover of the book chosen from
 // it when the databases have no cover for that book.
-import { all, first, run } from './db';
+import { authorSimilarity, titleSimilarity } from '../shared/text';
+import type { Candidate } from '../shared/types';
+import { all, first, parseJson, run } from './db';
 import type { Env } from './env';
+import { gbSearch, getJson, lookupIsbn, olSearch, scoreCandidate } from './metadata';
 
 /** SQL columns giving the cover to show (our copy if we have one) and a larger one for the grid. */
 export const COVER_COLS = `CASE WHEN w.cover_key LIKE 'covers/%' THEN '/api/img/' || w.cover_key WHEN w.cover_key = 'blank' THEN NULL ELSE w.cover_url END AS cover_url,
@@ -154,14 +157,122 @@ export async function copyCovers(env: Env): Promise<{ copied: number; more: bool
     }
   }
   const more = await first<{ n: number }>(env.DB, 'SELECT COUNT(*) AS n FROM works WHERE cover_key IS NULL AND cover_url IS NOT NULL');
-  if (claimed.length && (more?.n ?? 0) > 0) await env.JOBS.send({ type: 'covers' });
+  if (claimed.length) await kickCovers(env); // the next few, or on to searching for missing covers
   return { copied: claimed.length, more: (more?.n ?? 0) > 0 };
 }
 
-/** Start copying any covers that are waiting (cheap no-op when there are none). */
+/** Start copying any covers that are waiting, or else searching for missing ones (no-op when there's nothing to do). */
 export async function kickCovers(env: Env): Promise<void> {
   const waiting = await first<{ n: number }>(env.DB, 'SELECT COUNT(*) AS n FROM works WHERE cover_key IS NULL AND cover_url IS NOT NULL');
-  if ((waiting?.n ?? 0) > 0) await env.JOBS.send({ type: 'covers' });
+  if ((waiting?.n ?? 0) > 0) {
+    await env.JOBS.send({ type: 'covers' });
+    return;
+  }
+  const unsearched = await first<{ n: number }>(env.DB, `SELECT COUNT(*) AS n FROM works WHERE cover_searched_at IS NULL AND ${MISSING}`);
+  if ((unsearched?.n ?? 0) > 0) await env.JOBS.send({ type: 'cover_search' });
+}
+
+// ------------------------------------------------------------------ finding missing covers
+
+/** Books with no cover to show: none from the databases, or one that was missing or blank (never your own photo). */
+const MISSING = "(cover_url IS NULL OR cover_key IN ('none', 'blank')) AND (cover_key IS NULL OR cover_key NOT LIKE 'covers/%')";
+const SEARCH_PER_JOB = 3; // each search makes up to ~11 outside requests; the free plan allows 50 per job
+
+type SearchWork = { id: number; title: string; authors: string; isbn: string | null; ol_key: string | null; language: string | null; cover_url: string | null };
+
+/**
+ * Look for a cover for a book that has none, beyond the one record it was matched to:
+ * 1. by ISBN (Open Library's edition records, then Google Books),
+ * 2. other editions of the same Open Library work (a reprint often has a cover),
+ * 3. a title + author search, accepting only a near-exact title with the same author, so a
+ *    different book with a similar name can't lend its cover.
+ * Returns a cover address, or null.
+ */
+export async function findMissingCover(w: SearchWork): Promise<string | null> {
+  const authors = parseJson<string[]>(w.authors, []);
+  const usable = (url: string | null | undefined): url is string => !!url && url !== w.cover_url; // not the one that failed
+  if (w.isbn) {
+    for (const c of await lookupIsbn(w.isbn)) if (usable(c.cover_url)) return c.cover_url;
+  }
+  if (w.ol_key && /^\/works\/OL\d+W$/.test(w.ol_key)) {
+    const eds = await getJson<{ entries?: { covers?: number[] }[] }>(`https://openlibrary.org${w.ol_key}/editions.json?limit=50`);
+    const id = eds?.entries?.flatMap((e) => e.covers ?? []).find((n) => n > 0);
+    if (id && usable(`https://covers.openlibrary.org/b/id/${id}-M.jpg`)) return `https://covers.openlibrary.org/b/id/${id}-M.jpg`;
+  }
+  const read = { title: w.title, author: authors[0] ?? null, language: w.language };
+  const found: Candidate[] = [...(await olSearch(w.title, authors[0], w.language ?? undefined)), ...(await gbSearch(w.title, authors[0], w.language === 'es' ? 'es' : undefined))];
+  const sameBook = (c: Candidate) =>
+    titleSimilarity(w.title, c.title) >= 0.9 &&
+    scoreCandidate(read, c) >= 0.9 &&
+    (authors.length === 0 ? titleSimilarity(w.title, c.title) >= 0.97 : authorSimilarity(authors[0], c.authors) === 1);
+  const best = found.filter((c) => usable(c.cover_url) && sameBook(c)).sort((a, b) => scoreCandidate(read, b) - scoreCandidate(read, a))[0];
+  return best?.cover_url ?? null;
+}
+
+/** Search for covers for the next few books that have none, then queue the next round or the copying. */
+export async function searchCovers(env: Env): Promise<{ searched: number; found: number }> {
+  const claimed = await all<SearchWork>(
+    env.DB,
+    `UPDATE works SET cover_searched_at = 'searching'
+      WHERE id IN (SELECT id FROM works WHERE cover_searched_at IS NULL AND ${MISSING} ORDER BY id LIMIT ${SEARCH_PER_JOB})
+      RETURNING id, title, authors, isbn, ol_key, language, cover_url`,
+  );
+  let found = 0;
+  for (const w of claimed) {
+    let url: string | null = null;
+    try {
+      url = await findMissingCover(w);
+    } catch (e) {
+      console.error(`cover search for work ${w.id} failed:`, e instanceof Error ? e.message : e);
+    }
+    if (url) {
+      // The new address goes through the normal copy (and blank check) like any other cover.
+      const r = await env.DB.prepare(
+        `UPDATE works SET cover_url = ?, cover_key = NULL, cover_large_key = NULL, cover_from = NULL, cover_searched_at = datetime('now')
+          WHERE id = ? AND ${MISSING}`,
+      )
+        .bind(url, w.id)
+        .run();
+      if (r.meta.changes) found++;
+    } else {
+      await run(env.DB, "UPDATE works SET cover_searched_at = datetime('now') WHERE id = ?", w.id);
+    }
+  }
+  if (claimed.length) await kickCovers(env); // copy what was found, or search the next few
+  return { searched: claimed.length, found };
+}
+
+/** Search again for every book still without a cover (e.g. after the databases have added some). */
+export async function researchMissingCovers(env: Env): Promise<void> {
+  await run(env.DB, `UPDATE works SET cover_searched_at = NULL WHERE ${MISSING}`);
+  await kickCovers(env);
+}
+
+// ------------------------------------------------------------------ your own cover photos
+
+/**
+ * Use a photo you took as a book's cover (Find › No cover, or the book page). Replaces whatever
+ * cover it had; "Remove my photo" goes back to the database cover.
+ */
+export async function setPhotoCover(env: Env, workId: number, body: ArrayBuffer): Promise<string> {
+  const old = await first<{ cover_key: string | null; cover_large_key: string | null }>(env.DB, 'SELECT cover_key, cover_large_key FROM works WHERE id = ?', workId);
+  if (!old) throw new Error('book not found');
+  const key = `${PHOTO_COVER_PREFIX}${crypto.randomUUID()}.jpg`;
+  await env.PHOTOS.put(key, body, { httpMetadata: { contentType: 'image/jpeg' } });
+  await run(env.DB, "UPDATE works SET cover_key = ?, cover_large_key = NULL, cover_from = 'photo' WHERE id = ?", key, workId);
+  const stale = [old.cover_key, old.cover_large_key].filter((k): k is string => !!k && k.startsWith('covers/'));
+  if (stale.length) await env.PHOTOS.delete(stale);
+  return key;
+}
+
+/** Remove your cover photo: the book goes back to its database cover (copied again), if it has one. */
+export async function removePhotoCover(env: Env, workId: number): Promise<boolean> {
+  const w = await first<{ cover_key: string | null }>(env.DB, "SELECT cover_key FROM works WHERE id = ? AND cover_from = 'photo'", workId);
+  if (!w) return false;
+  await run(env.DB, 'UPDATE works SET cover_key = NULL, cover_large_key = NULL, cover_from = NULL WHERE id = ?', workId);
+  if (w.cover_key?.startsWith('covers/')) await env.PHOTOS.delete(w.cover_key);
+  await kickCovers(env);
+  return true;
 }
 
 /**
@@ -183,6 +294,7 @@ export async function usePhotoCover(db: D1Database, workId: number, key: unknown
 /** Weekly upkeep: retry covers that were unreachable, resume stuck ones, remove unused cover photos. */
 export async function coverUpkeep(env: Env): Promise<void> {
   await run(env.DB, "UPDATE works SET cover_key = NULL WHERE cover_key IN ('retry', 'pending')");
+  await run(env.DB, "UPDATE works SET cover_searched_at = NULL WHERE cover_searched_at = 'searching'");
   await kickCovers(env);
   const used = new Set(
     (await all<{ cover_key: string }>(env.DB, `SELECT cover_key FROM works WHERE cover_key LIKE '${PHOTO_COVER_PREFIX}%'`)).map((r) => r.cover_key),
@@ -220,11 +332,13 @@ export async function coverStatus(db: D1Database) {
     db,
     `SELECT CASE WHEN cover_key LIKE 'covers/photo-%' THEN 'photo'
                  WHEN cover_key LIKE 'covers/%' THEN 'copied'
+                 WHEN (cover_url IS NULL OR cover_key IN ('none', 'blank')) AND cover_searched_at = 'searching' THEN 'searching'
+                 WHEN (cover_url IS NULL OR cover_key IN ('none', 'blank')) AND cover_searched_at IS NULL THEN 'unsearched'
                  WHEN cover_url IS NULL THEN 'no_cover'
                  WHEN cover_key IS NULL OR cover_key = 'pending' THEN 'waiting'
                  WHEN cover_key = 'retry' THEN 'retry'
                  ELSE 'missing' END AS state, COUNT(*) AS n
        FROM works GROUP BY state`,
   );
-  return Object.fromEntries(rows.map((r) => [r.state, r.n])) as Partial<Record<'copied' | 'photo' | 'waiting' | 'retry' | 'missing' | 'no_cover', number>>;
+  return Object.fromEntries(rows.map((r) => [r.state, r.n])) as Partial<Record<'copied' | 'photo' | 'waiting' | 'retry' | 'missing' | 'no_cover' | 'searching' | 'unsearched', number>>;
 }

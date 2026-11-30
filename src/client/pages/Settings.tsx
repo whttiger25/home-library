@@ -258,50 +258,69 @@ interface PastRun {
   part: string;
 }
 
-type CoverCounts = Partial<Record<'copied' | 'photo' | 'waiting' | 'retry' | 'missing' | 'no_cover', number>>;
+type CoverCounts = Partial<Record<'copied' | 'photo' | 'waiting' | 'retry' | 'missing' | 'no_cover' | 'searching' | 'unsearched', number>>;
 
-/** Covers kept in our own storage: how many, and a button to copy the rest now. */
+/** Covers kept in our own storage: counts, copying the rest now, and searching for missing ones. */
 function CoverCopies() {
   const [c, setC] = useState<CoverCounts | null>(null);
   const [busy, setBusy] = useState(false);
+  const [started, setStarted] = useState(false);
   const load = () => api<CoverCounts>('/covers/status').then(setC);
   useEffect(() => {
     load();
   }, []);
-  // While copying, refresh the counts every few seconds.
+  const n = (k: keyof CoverCounts) => c?.[k] ?? 0;
+  // While copying or searching, refresh the counts every few seconds.
+  const active = n('waiting') > 0 || n('searching') > 0 || (started && n('unsearched') > 0);
   useEffect(() => {
-    if (!c?.waiting) return;
+    if (!active) return;
     const t = setTimeout(load, 4000);
     return () => clearTimeout(t);
-  }, [c]);
+  }, [c, active]);
   if (!c) return null;
-  const n = (k: keyof CoverCounts) => c[k] ?? 0;
   const pending = n('waiting') + n('retry');
+  const without = n('no_cover') + n('missing');
+  const post = async (path: string) => {
+    setBusy(true);
+    try {
+      setC(await api<CoverCounts>(path, { method: 'POST' }));
+      setStarted(true);
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <section className="card stack">
       <h2>Book covers</h2>
       <p className="small">
         {n('copied')} cover{n('copied') === 1 ? '' : 's'} kept in your own storage
-        {n('photo') ? `, ${n('photo')} from your cover photos` : ''}.
+        {n('photo') ? `, ${n('photo')} from your photos` : ''}.
         {n('waiting') ? ` ${n('waiting')} being copied…` : ''}
         {n('retry') ? ` ${n('retry')} couldn’t be reached last time.` : ''}
+        {active && n('searching') + n('unsearched') ? ` Searching the book databases for ${n('searching') + n('unsearched')} missing cover${n('searching') + n('unsearched') === 1 ? '' : 's'}…` : ''}
       </p>
       <p className="muted small">
-        {n('no_cover') + n('missing')} book{n('no_cover') + n('missing') === 1 ? ' has' : 's have'} no cover in the book databases; a cover photo taken in Deeper look
-        becomes their cover. New covers are copied after each scan, and the weekly job retries any that failed.
+        {n('unsearched') > 0 && !active
+          ? `${n('unsearched')} book${n('unsearched') === 1 ? '' : 's'} without a cover ${n('unsearched') === 1 ? 'hasn’t' : 'haven’t'} been looked for yet beyond the record ${n('unsearched') === 1 ? 'it was' : 'they were'} matched to.${without ? ` ${without} more ${without === 1 ? 'has' : 'have'} none anywhere we’ve looked.` : ''}`
+          : without
+            ? `${without} book${without === 1 ? ' has' : 's have'} no cover anywhere we’ve looked (by ISBN, other editions, and title + author).`
+            : active
+              ? ''
+              : 'Every book has a cover.'}{' '}
+        Find › Filters › Cover › No cover lists books without one, with a 📷 button: your photo becomes the cover.
       </p>
+      {!active && n('unsearched') > 0 && (
+        <button className="primary" disabled={busy} onClick={() => post('/covers/search')}>
+          Look for {n('unsearched')} missing cover{n('unsearched') === 1 ? '' : 's'}
+        </button>
+      )}
+      {!active && n('unsearched') === 0 && without > 0 && (
+        <button disabled={busy} onClick={() => post('/covers/search')}>
+          Search again for missing covers
+        </button>
+      )}
       {pending > 0 && (
-        <button
-          disabled={busy}
-          onClick={async () => {
-            setBusy(true);
-            try {
-              setC(await api<CoverCounts>('/covers/copy', { method: 'POST' }));
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
+        <button disabled={busy} onClick={() => post('/covers/copy')}>
           {busy ? 'Starting…' : `Copy ${pending} cover${pending === 1 ? '' : 's'} now`}
         </button>
       )}

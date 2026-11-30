@@ -39,7 +39,7 @@ function note(source: SourceName, status: string) {
   if (sourceStatus[source] !== 'ok') sourceStatus[source] = status;
 }
 
-async function getJson<T>(url: string): Promise<T | null> {
+export async function getJson<T>(url: string): Promise<T | null> {
   const source = sourceOf(url);
   try {
     const r = await fetch(url, { headers: UA, signal: AbortSignal.timeout(8000) });

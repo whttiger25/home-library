@@ -1074,3 +1074,77 @@ details summary {
   overflow: hidden;
   overflow-wrap: anywhere;
 }
+
+/* Cover photo crop */
+.crop-stage {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: env(safe-area-inset-top);
+  overflow: hidden;
+}
+.crop-frame {
+  position: relative;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.crop-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+.crop-box {
+  position: absolute;
+  outline: 2px solid var(--highlight);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
+.crop-dialog .viewer-hint,
+.crop-dialog .viewer-caption {
+  position: static;
+  text-align: center;
+  padding: 6px 16px;
+}
+/* A list row with a button beside the book link (Find › No cover). */
+.book-list li.with-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.book-list li.with-action > a {
+  flex: 1;
+  min-width: 0;
+  border-bottom: none;
+}
+.book-list li.with-action > .button {
+  flex-shrink: 0;
+}
+.cover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.cover-column {
+  width: 96px;
+  flex-shrink: 0;
+  gap: 0;
+}
+.cover-column .cover-actions .button,
+.cover-column .cover-actions button {
+  width: 100%;
+  justify-content: center;
+  text-align: center;
+}
+.cover-column .cover-actions .link {
+  margin: 0;
+  padding: 4px 0;
+  min-height: 0;
+  white-space: normal;
+  font-size: 0.85rem;
+}

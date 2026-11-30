@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { COVER_COLS, copyCovers, coverSizes, coverStatus, coverUpkeep, googleVariants, jpegWidth, markBlank, usePhotoCover } from '../src/worker/covers';
+import { COVER_COLS, copyCovers, coverSizes, coverStatus, coverUpkeep, findMissingCover, googleVariants, jpegWidth, markBlank, removePhotoCover, searchCovers, setPhotoCover, usePhotoCover } from '../src/worker/covers';
 import type { Env } from '../src/worker/env';
 
 /** Just enough of D1 for the app's helpers, on top of SQLite. */
@@ -266,5 +266,102 @@ describe('cover sizes', () => {
     });
     expect(coverSizes('https://books.google.com/books/content?id=x').source).toBe('googlebooks');
     expect(coverSizes('https://books.google.com.evil.example/x').source).toBe('other');
+  });
+});
+
+describe('finding missing covers', () => {
+  const base = { id: 1, title: 'Frida, Pavo Real y yo', authors: '["Alexandra Wilson"]', isbn: null, ol_key: null, language: 'es', cover_url: null };
+  const json = (x: unknown) => new Response(JSON.stringify(x), { headers: { 'Content-Type': 'application/json' } });
+  /** Fake book databases: `routes` maps a URL fragment to a JSON answer; everything else finds nothing. */
+  const databases = (routes: Record<string, unknown>) =>
+    vi.stubGlobal('fetch', async (url: string) => {
+      fetched.push(url);
+      for (const [k, v] of Object.entries(routes)) if (url.includes(k)) return json(v);
+      if (url.includes('search.json')) return json({ docs: [] });
+      if (url.includes('googleapis')) return json({ items: [] });
+      return new Response('not found', { status: 404 });
+    });
+
+  it('1. by ISBN, from Open Library’s edition record', async () => {
+    databases({ '/isbn/9780000000002.json': { title: 'Frida, Pavo Real y yo', covers: [555] } });
+    expect(await findMissingCover({ ...base, isbn: '9780000000002' })).toBe('https://covers.openlibrary.org/b/id/555-M.jpg');
+  });
+
+  it('2. from another edition of the same work', async () => {
+    databases({ '/works/OL7W/editions.json': { entries: [{ covers: [-1] }, {}, { covers: [777] }] } });
+    expect(await findMissingCover({ ...base, ol_key: '/works/OL7W' })).toBe('https://covers.openlibrary.org/b/id/777-M.jpg');
+  });
+
+  it('3. by title and author, when both agree', async () => {
+    databases({ 'search.json': { docs: [{ key: '/works/OL9W', title: 'Frida, Pavo Real y yo', author_name: ['Alexandra Wilson'], cover_i: 999 }] } });
+    expect(await findMissingCover(base)).toBe('https://covers.openlibrary.org/b/id/999-M.jpg');
+  });
+
+  it('won’t borrow the cover of a same-titled book by someone else, or a spin-off', async () => {
+    databases({
+      'search.json': {
+        docs: [
+          { key: '/works/A', title: 'Frida, Pavo Real y yo', author_name: ['Someone Else'], cover_i: 1 },
+          { key: '/works/B', title: 'Frida, Pavo Real y yo Sticker Book', author_name: ['Alexandra Wilson'], cover_i: 2 },
+          { key: '/works/C', title: 'Frida', author_name: ['Alexandra Wilson'], cover_i: 3 },
+        ],
+      },
+    });
+    expect(await findMissingCover(base)).toBe(null);
+  });
+
+  it('won’t offer the same cover that already failed', async () => {
+    databases({ 'search.json': { docs: [{ key: '/works/OL9W', title: 'Frida, Pavo Real y yo', author_name: ['Alexandra Wilson'], cover_i: 999 }] } });
+    expect(await findMissingCover({ ...base, cover_url: 'https://covers.openlibrary.org/b/id/999-M.jpg' })).toBe(null);
+  });
+
+  it('searches books without covers, records what it found, then has it copied', async () => {
+    databases({ 'search.json': { docs: [{ key: '/works/OL9W', title: 'Frida, Pavo Real y yo', author_name: ['Alexandra Wilson'], cover_i: 999 }] } });
+    const found = await addWork('Frida, Pavo Real y yo', null);
+    await env.DB.prepare('UPDATE works SET authors = ? WHERE id = ?').bind('["Alexandra Wilson"]', found).run();
+    const notFound = await addWork('Hemma hos mig', null);
+    const hasCover = await addWork('Matilda', 'https://covers.openlibrary.org/b/id/111-M.jpg');
+    expect(await coverStatus(env.DB)).toMatchObject({ unsearched: 2 });
+    expect(await searchCovers(env)).toEqual({ searched: 2, found: 1 });
+    const f = await env.DB.prepare('SELECT cover_url, cover_key, cover_searched_at FROM works WHERE id = ?').bind(found).first<Record<string, string>>();
+    expect(f).toMatchObject({ cover_url: 'https://covers.openlibrary.org/b/id/999-M.jpg', cover_key: null });
+    expect(f!.cover_searched_at).toMatch(/^\d{4}-/);
+    const nf = await env.DB.prepare('SELECT cover_url, cover_searched_at FROM works WHERE id = ?').bind(notFound).first<Record<string, string>>();
+    expect(nf!.cover_url).toBe(null);
+    expect(nf!.cover_searched_at).toMatch(/^\d{4}-/); // not searched again until asked
+    expect(sent).toContainEqual({ type: 'covers' }); // the found cover gets copied next
+    expect((await env.DB.prepare('SELECT cover_searched_at FROM works WHERE id = ?').bind(hasCover).first<Record<string, string>>())!.cover_searched_at).toBe(null);
+    expect(await searchCovers(env)).toEqual({ searched: 0, found: 0 }); // nothing left to search
+  });
+});
+
+describe('your own cover photo for a book', () => {
+  const photo = new ArrayBuffer(20000);
+
+  it('replaces the database cover, and removing it brings that back', async () => {
+    const id = await addWork('Matilda', 'https://covers.openlibrary.org/b/id/111-M.jpg');
+    await copyCovers(env);
+    const dbCopy = await work(id);
+    const key = await setPhotoCover(env, id, photo);
+    expect(await work(id)).toMatchObject({ cover_key: key, cover_from: 'photo', cover_url: `/api/img/${key}`, cover_large: `/api/img/${key}` });
+    expect(r2.store.has(dbCopy!.cover_key!)).toBe(false); // the old copy is removed
+    expect(await removePhotoCover(env, id)).toBe(true);
+    expect(r2.store.has(key)).toBe(false);
+    expect((await work(id))!.cover_url).toBe('https://covers.openlibrary.org/b/id/111-M.jpg'); // shown from the source until re-copied
+    expect(sent).toContainEqual({ type: 'covers' });
+  });
+
+  it('a second photo replaces the first', async () => {
+    const id = await addWork('Hemma hos mig', null);
+    const first = await setPhotoCover(env, id, photo);
+    const second = await setPhotoCover(env, id, photo);
+    expect(r2.store.has(first)).toBe(false);
+    expect((await work(id))!.cover_key).toBe(second);
+  });
+
+  it('only your photos can be removed this way', async () => {
+    const id = await addWork('Matilda', 'https://covers.openlibrary.org/b/id/111-M.jpg');
+    await copyCovers(env);
+    expect(await removePhotoCover(env, id)).toBe(false);
   });
 });

@@ -3,7 +3,7 @@ import { cropBoxToPhoto, ownsBox } from '../shared/geometry';
 import { alignHalves, otherHalf, type Part } from '../shared/overlap';
 import type { Candidate } from '../shared/types';
 import { findOrCreateWork, linkPlacement, recomputePositions } from './books';
-import { copyCovers, kickCovers } from './covers';
+import { copyCovers, kickCovers, searchCovers } from './covers';
 import { AiNotConfiguredError, BudgetExceededError, callClaude, callClaudeDetailed, imageBlock } from './claude';
 import type { Reading } from '../shared/compare';
 import { isModelId } from '../shared/models';
@@ -32,6 +32,9 @@ export async function handleJob(env: Env, job: Job): Promise<void> {
       return kickCovers(env);
     case 'covers':
       await copyCovers(env);
+      return;
+    case 'cover_search':
+      await searchCovers(env);
       return;
   }
 }
