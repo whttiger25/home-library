@@ -54,13 +54,14 @@ organize.get('/outgrown', async (c) => {
   const age = childAge(child.birth_month, child.age);
   const rows = await all<{
     copy_id: number; title: string; authors: string; cover_url: string | null; age_band: AgeBand | null; language: string | null;
-    giveaway: string | null; status: string; shelf: number | null; bookcase_id: number | null; bookcase: string | null; room: string | null; position: number | null;
+    giveaway: string | null; status: string; shelf: number | null; bookcase_id: number | null; bookcase: string | null; room: string | null; position: number | null; shelf_total: number | null;
   }>(
     c.env.DB,
     `SELECT c.id AS copy_id, w.title, w.authors, w.cover_url, w.age_band, w.language, c.giveaway, c.status,
-            s.idx AS shelf, b.id AS bookcase_id, b.name AS bookcase, r.name AS room, p.position
+            s.idx AS shelf, b.id AS bookcase_id, b.name AS bookcase, r.name AS room, p.position, st.shelf_total
        FROM copies c JOIN works w ON w.id = c.work_id
        LEFT JOIN placements p ON p.id = (SELECT id FROM placements y WHERE y.copy_id = c.id AND y.current = 1 ORDER BY y.seen_at DESC LIMIT 1)
+       LEFT JOIN (SELECT shelf_id, MAX(position) AS shelf_total FROM placements WHERE current = 1 AND match_state NOT IN ('not_book', 'duplicate') GROUP BY shelf_id) st ON st.shelf_id = p.shelf_id
        LEFT JOIN shelves s ON s.id = p.shelf_id LEFT JOIN bookcases b ON b.id = s.bookcase_id LEFT JOIN rooms r ON r.id = b.room_id
       WHERE c.status NOT IN ('given_away') ORDER BY r.name, b.name, s.idx, p.position`,
   );

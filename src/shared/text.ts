@@ -143,3 +143,16 @@ export function isbnVariants(isbn: string): string[] {
   }
   return [clean];
 }
+
+/**
+ * A shelf position in words, counted from whichever end is nearer: on a 150-book shelf, book 147
+ * is "#4 from right", not "#147 from left". Positions are 1-based from the left.
+ */
+export function positionText(position: number | null | undefined, total: number | null | undefined, style: 'short' | 'long' = 'short'): string {
+  if (!position) return '';
+  const fromRight = total && total >= position ? total - position + 1 : null;
+  const right = fromRight != null && fromRight < position;
+  const n = right ? fromRight : position;
+  const side = right ? 'right' : 'left';
+  return style === 'long' ? `book ${n} from the ${side}` : `#${n} from ${side}`;
+}

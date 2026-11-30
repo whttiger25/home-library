@@ -12,11 +12,12 @@ export const books = new Hono<{ Bindings: Env }>();
 const LIST_SQL = `
   SELECT c.id AS copy_id, w.id AS work_id, w.title, w.authors, w.series, w.series_index, w.language, w.age_band, w.genre,
          w.cover_url, c.status,
-         p.id AS placement_id, p.position, p.bbox, p.photo_id, p.seen_at,
+         p.id AS placement_id, p.position, st.shelf_total, p.bbox, p.photo_id, p.seen_at,
          s.id AS shelf_id, s.idx AS shelf, b.id AS bookcase_id, b.name AS bookcase, r.id AS room_id, r.name AS room
     FROM copies c
     JOIN works w ON w.id = c.work_id
     LEFT JOIN placements p ON p.copy_id = c.id AND p.current = 1
+    LEFT JOIN (SELECT shelf_id, MAX(position) AS shelf_total FROM placements WHERE current = 1 AND match_state NOT IN ('not_book', 'duplicate') GROUP BY shelf_id) st ON st.shelf_id = p.shelf_id
     LEFT JOIN shelves s ON s.id = p.shelf_id
     LEFT JOIN bookcases b ON b.id = s.bookcase_id
     LEFT JOIN rooms r ON r.id = b.room_id`;
@@ -24,7 +25,7 @@ const LIST_SQL = `
 type ListRow = {
   copy_id: number; work_id: number; title: string; authors: string; series: string | null; series_index: number | null;
   language: string | null; age_band: string | null; genre: string | null; cover_url: string | null; status: string;
-  placement_id: number | null; position: number | null; bbox: string | null; photo_id: number | null; seen_at: string | null;
+  placement_id: number | null; position: number | null; shelf_total: number | null; bbox: string | null; photo_id: number | null; seen_at: string | null;
   shelf_id: number | null; shelf: number | null; bookcase_id: number | null; bookcase: string | null; room_id: number | null; room: string | null;
 };
 
@@ -44,7 +45,7 @@ function toSummary(r: ListRow) {
     location: r.shelf_id
       ? {
           room_id: r.room_id!, room: r.room!, bookcase_id: r.bookcase_id!, bookcase: r.bookcase!, shelf_id: r.shelf_id,
-          shelf: r.shelf!, position: r.position, photo_id: r.photo_id, bbox: parseJson(r.bbox, null), seen_at: r.seen_at!,
+          shelf: r.shelf!, position: r.position, shelf_total: r.shelf_total, photo_id: r.photo_id, bbox: parseJson(r.bbox, null), seen_at: r.seen_at!,
         }
       : null,
   };

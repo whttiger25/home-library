@@ -5,6 +5,7 @@ import { api } from '../api';
 import { reloadCatalog } from '../catalog';
 import { forgetPhoto } from '../scanQueue';
 import { ShelfPhoto, type Mark } from '../components/ShelfPhoto';
+import { positionText } from '../../shared/text';
 
 interface Data {
   bookcase: { id: number; name: string; room: string; room_id: number; shelf_count: number; notes: string | null; rules: string | null };
@@ -54,6 +55,8 @@ export function Bookcase() {
   const items = d.shelves.flatMap((s) => s.items);
   const sel = items.find((i) => i.placement_id === selected);
   const shelfIdx = new Map(d.shelves.flatMap((s) => s.items.map((i) => [i.placement_id, s.idx] as const)));
+  // Books on each shelf (its highest position), so positions can be counted from the nearer end.
+  const shelfTotal = new Map(d.shelves.flatMap((s) => { const t = Math.max(0, ...s.items.map((i) => i.position ?? 0)); return s.items.map((i) => [i.placement_id, t] as const); }));
   // Every photo the books currently come from (a split shelf has a left and a right photo; a
   // bookcase may also be photographed shelf by shelf), top shelf first, left part before right.
   const partRank: Record<string, number> = { left: 0, whole: 1, right: 2 };
@@ -170,7 +173,7 @@ export function Bookcase() {
                 else if (here) setSelected(null);
               }}
             />
-            {here && <SelectedBook item={sel!} shelf={shelfIdx.get(sel!.placement_id)} onClose={() => setSelected(null)} />}
+            {here && <SelectedBook item={sel!} shelf={shelfIdx.get(sel!.placement_id)} total={shelfTotal.get(sel!.placement_id)} onClose={() => setSelected(null)} />}
           </div>
         );
       })}
@@ -282,7 +285,7 @@ export function Bookcase() {
 type Item = Data['shelves'][number]['items'][number];
 
 /** The card under the photo for the selected spine: what it is, and where to go next. */
-function SelectedBook({ item, shelf, onClose }: { item: Item; shelf?: number; onClose: () => void }) {
+function SelectedBook({ item, shelf, total, onClose }: { item: Item; shelf?: number; total?: number; onClose: () => void }) {
   const review = item.match_state === 'review';
   return (
     <div className={`selected-book ${review ? 'review' : ''}`}>
@@ -291,7 +294,7 @@ function SelectedBook({ item, shelf, onClose }: { item: Item; shelf?: number; on
           {item.title ? <strong>{item.title}</strong> : <em>{item.read_title || 'Unreadable spine'}</em>}
         </div>
         <div className="small muted">
-          {[review ? 'needs review' : '', item.authors.join(', '), shelf != null ? `shelf ${shelf}` : '', item.position != null ? `book ${item.position} from the left` : '']
+          {[review ? 'needs review' : '', item.authors.join(', '), shelf != null ? `shelf ${shelf}` : '', positionText(item.position, total, 'long')]
             .filter(Boolean)
             .join(' · ')}
         </div>

@@ -5,6 +5,7 @@ import type { Layout, MovePlan, Scheme } from '../../shared/planner';
 import { AGE_BANDS, LANGUAGES } from '../../shared/types';
 import { api } from '../api';
 import { reloadCatalog } from '../catalog';
+import { positionText } from '../../shared/text';
 
 export function Organize() {
   const [params, setParams] = useSearchParams();
@@ -42,10 +43,11 @@ interface OutgrownBook {
   bookcase: string | null;
   shelf: number | null;
   position: number | null;
+  shelf_total?: number | null;
 }
 
-const where = (b: { room: string | null; bookcase: string | null; shelf: number | null; position: number | null }) =>
-  b.bookcase ? `${b.room} › ${b.bookcase} › shelf ${b.shelf}${b.position ? ` › #${b.position}` : ''}` : 'Not on a shelf';
+const where = (b: { room: string | null; bookcase: string | null; shelf: number | null; position: number | null; shelf_total?: number | null }) =>
+  b.bookcase ? `${b.room} › ${b.bookcase} › shelf ${b.shelf}${b.position ? ` › ${positionText(b.position, b.shelf_total)}` : ''}` : 'Not on a shelf';
 
 function Outgrown() {
   const [data, setData] = useState<{ child: { name: string; current_age: number; reading_min: number; reading_max: number }; books: OutgrownBook[] } | null>(null);

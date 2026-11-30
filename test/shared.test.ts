@@ -111,3 +111,19 @@ describe('cost', () => {
     expect(costUsd('some-new-model', { input_tokens: 1_000_000, output_tokens: 0 })).toBe(8);
   });
 });
+
+import { positionText } from '../src/shared/text';
+describe('shelf position in words', () => {
+  it('counts from the nearer end of the shelf', () => {
+    expect(positionText(147, 150)).toBe('#4 from right');
+    expect(positionText(3, 150)).toBe('#3 from left');
+    expect(positionText(150, 150)).toBe('#1 from right');
+    expect(positionText(5, 9, 'long')).toBe('book 5 from the left'); // the middle: left
+    expect(positionText(6, 9, 'long')).toBe('book 4 from the right');
+  });
+  it('falls back to from the left when the shelf size is unknown', () => {
+    expect(positionText(147, null)).toBe('#147 from left');
+    expect(positionText(147, 100)).toBe('#147 from left'); // inconsistent total: don't guess
+    expect(positionText(null, 150)).toBe('');
+  });
+});

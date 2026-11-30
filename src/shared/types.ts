@@ -52,6 +52,8 @@ export interface Location {
   shelf_id: number;
   shelf: number;
   position: number | null;
+  /** Books on that shelf (its highest position), so a position can be counted from the nearer end. */
+  shelf_total?: number | null;
   photo_id: number | null;
   bbox: { x: number; y: number; w: number; h: number } | null;
   seen_at: string;

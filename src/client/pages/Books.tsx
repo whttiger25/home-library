@@ -3,6 +3,7 @@ import type React from 'react';
 import { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { buildIndex, groupSeries, search } from '../../shared/search';
+import { positionText } from '../../shared/text';
 import type { BookSummary, CatalogBook } from '../../shared/types';
 import { AGE_BANDS, LANGUAGES } from '../../shared/types';
 import { api } from '../api';
@@ -28,7 +29,7 @@ export function locationText(b: Pick<BookSummary, 'location' | 'status'> & Parti
   if (b.status === 'missing') return 'Marked missing';
   const l = b.location;
   if (!l) return b.last_seen ? `Not seen since ${shortDate(b.last_seen)}` : b.wishlist ? 'On the wishlist' : 'Not on a shelf';
-  return `${l.room} › ${l.bookcase} › shelf ${l.shelf}${l.position ? ` › #${l.position} from left` : ''}`;
+  return `${l.room} › ${l.bookcase} › shelf ${l.shelf}${l.position ? ` › ${positionText(l.position, l.shelf_total)}` : ''}`;
 }
 
 type Tab = 'search' | 'series' | 'authors' | 'ask';
