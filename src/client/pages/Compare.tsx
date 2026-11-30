@@ -1,7 +1,7 @@
 // Side-by-side model comparison for one scanned photo.
 import type React from 'react';
 import { useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import type { ModelScore, Row } from '../../shared/compare';
 import { MODELS, type ModelId } from '../../shared/models';
 import { api } from '../api';
@@ -23,6 +23,8 @@ const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : '�
 
 export function Compare() {
   const { id } = useParams();
+  const [params, setParams] = useSearchParams();
+  const wanted = Number(params.get('run')) || null;
   const nav = useNavigate();
   const [estimate, setEstimate] = useState<{ crops: number; perModel: Record<ModelId, number>; measured: boolean } | null>(null);
   const [picked, setPicked] = useState<ModelId[]>(MODELS.map((m) => m.id));
@@ -36,7 +38,8 @@ export function Compare() {
   const loadHistory = () =>
     api<{ comparisons: typeof history }>(`/photos/${id}/comparisons`).then((r) => {
       setHistory(r.comparisons);
-      setCurrent((c) => c ?? r.comparisons[0]?.id ?? null);
+      // A link can ask for a particular run (?run=ID); otherwise show the newest.
+      setCurrent((c) => c ?? (wanted && r.comparisons.some((x) => x.id === wanted) ? wanted : r.comparisons[0]?.id ?? null));
     });
 
   useEffect(() => {
@@ -69,6 +72,7 @@ export function Compare() {
       const r = await api<{ id: number }>(`/photos/${id}/compare`, { method: 'POST', json: { models: picked } });
       setResult(null);
       setCurrent(r.id);
+      setParams({ run: String(r.id) }, { replace: true });
       loadHistory();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -119,7 +123,14 @@ export function Compare() {
       </section>
 
       {history.length > 1 && (
-        <select value={current ?? ''} onChange={(e) => setCurrent(Number(e.target.value))} aria-label="Earlier comparisons">
+        <select
+          value={current ?? ''}
+          onChange={(e) => {
+            setCurrent(Number(e.target.value));
+            setParams({ run: e.target.value }, { replace: true });
+          }}
+          aria-label="Earlier comparisons"
+        >
           {history.map((h) => (
             <option key={h.id} value={h.id}>
               {new Date(h.created_at.replace(' ', 'T') + 'Z').toLocaleString()} · {h.models.map(label).join(', ')} · {money(h.cost ?? 0)}

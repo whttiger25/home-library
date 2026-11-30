@@ -57,6 +57,23 @@ compare.post('/photos/:id/compare', async (c) => {
   return c.json({ id: cmpId });
 });
 
+/** Every comparison run, newest first, with where its photo is (for the Settings list). */
+compare.get('/comparisons', async (c) => {
+  const rows = await all<{
+    id: number; photo_id: number; models: string; status: string; created_at: string; cost: number | null;
+    room: string; bookcase: string; scope: string; part: string;
+  }>(
+    c.env.DB,
+    `SELECT cm.id, cm.photo_id, cm.models, cm.status, cm.created_at,
+            (SELECT SUM(cost_usd) FROM comparison_runs WHERE comparison_id = cm.id) AS cost,
+            r.name AS room, b.name AS bookcase, ph.scope, ph.part
+       FROM comparisons cm JOIN photos ph ON ph.id = cm.photo_id
+       JOIN bookcases b ON b.id = ph.bookcase_id JOIN rooms r ON r.id = b.room_id
+      ORDER BY cm.id DESC LIMIT 200`,
+  );
+  return c.json({ comparisons: rows.map((r) => ({ ...r, models: parseJson<string[]>(r.models, []), scope: parseJson<'all' | number[]>(r.scope, 'all') })) });
+});
+
 compare.get('/photos/:id/comparisons', async (c) => {
   const id = Number(c.req.param('id'));
   const rows = await all<{ id: number; models: string; status: string; created_at: string; cost: number | null }>(

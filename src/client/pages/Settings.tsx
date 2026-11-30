@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { MODELS, TASKS, type ModelId, type TaskId } from '../../shared/models';
 import type { Me } from '../App';
 import { api } from '../api';
@@ -91,6 +92,8 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
         </form>
         <p className="muted small">At the cap, new scans stop until next month or until you raise it. Browsing and search keep working.</p>
       </section>
+
+      <PastComparisons />
 
       <ChildProfile />
 
@@ -236,6 +239,64 @@ function ChildProfile() {
         <p className="muted small">With a birth month, her age (and what counts as outgrown) moves up automatically each year.</p>
         <button>{saved ? 'Saved' : 'Save'}</button>
       </form>
+    </section>
+  );
+}
+
+interface PastRun {
+  id: number;
+  photo_id: number;
+  models: string[];
+  status: string;
+  created_at: string;
+  cost: number | null;
+  room: string;
+  bookcase: string;
+  scope: 'all' | number[];
+  part: string;
+}
+
+/** Jump straight to any earlier model comparison. */
+function PastComparisons() {
+  const nav = useNavigate();
+  const [runs, setRuns] = useState<PastRun[] | null>(null);
+  useEffect(() => {
+    api<{ comparisons: PastRun[] }>('/comparisons').then((r) => setRuns(r.comparisons));
+  }, []);
+  if (!runs) return null;
+  const label = (r: PastRun) => {
+    const when = new Date(r.created_at.replace(' ', 'T') + 'Z').toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const where = `${r.room} › ${r.bookcase}${r.scope === 'all' ? '' : ` › shelf ${r.scope.join(', ')}`}${r.part !== 'whole' ? ` (${r.part} part)` : ''}`;
+    const models = r.models.map((m) => MODELS.find((x) => x.id === m)?.label.replace(/ [0-9.]+$/, '') ?? m).join('/');
+    return `${when} · ${where} · ${models} · $${(r.cost ?? 0).toFixed(2)}${r.status === 'running' ? ' · running' : ''}`;
+  };
+  return (
+    <section className="card stack">
+      <h2>Model comparisons</h2>
+      {runs.length === 0 ? (
+        <p className="muted small">None yet. Start one from a bookcase page: Photos › Compare models.</p>
+      ) : (
+        <>
+          <select
+            aria-label="Open a model comparison"
+            value=""
+            onChange={(e) => {
+              const r = runs.find((x) => x.id === Number(e.target.value));
+              if (r) nav(`/photos/${r.photo_id}/compare?run=${r.id}`);
+            }}
+          >
+            <option value="" disabled>
+              Open a past comparison ({runs.length})…
+            </option>
+            {runs.map((r) => (
+              <option key={r.id} value={r.id}>
+                {label(r)}
+              </option>
+            ))}
+          </select>
+          <p className="muted small">Newest first. New runs start from a bookcase page: Photos › Compare models.</p>
+        </>
+      )}
     </section>
   );
 }
