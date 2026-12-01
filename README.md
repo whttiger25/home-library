@@ -51,7 +51,8 @@ All three phases of the PRD are built: 1 (Catalog), 2 (Search & locate) and 3 (R
 If a shelf (or a whole bookcase) is too wide for one photo, photograph it in two parts: on the confirm step choose **Left part** or **Right part** (or say "left side" / "right side" in the description). Let the photos overlap by a few books.
 
 - Once both parts are read, the app matches the end of the left photo to the start of the right photo by the *sequence* of titles and keeps one sighting of each shared book, before anything is matched or sent to review. The alignment tolerates a book read in one photo and missed in the other. Two genuine copies side by side are not merged.
-- If duplicates slipped through anyway (e.g. from photos taken before this matching existed), **Check for duplicates** on the bookcase page finds books seen in both parts and offers to merge them.
+- The same applies within one photo: a wide shelf is read in overlapping sections, and a spine at the seam whose outline is loose could be counted by both sections. Once every section of a shelf is read, sightings from different sections with the same title and outlines covering the same spot are counted once, before anything is added.
+- If duplicates slipped through anyway (e.g. from photos taken before this matching existed), **Check for duplicates** on the bookcase page (on every bookcase) finds books counted twice, in both parts or at a section seam, and merges them, keeping any copy with notes, ratings or loans.
 - Positions run across the whole shelf, left part first; "Show me" uses whichever photo the book is in. The bookcase page shows every photo, both parts included.
 - Rescanning one part only affects that part. A whole-width photo replaces both.
 - Usually one landscape photo of the whole shelf is enough: the app already splits wide shelves into full-resolution sections itself.

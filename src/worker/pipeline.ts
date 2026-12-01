@@ -1,6 +1,6 @@
 // Background jobs: read a shelf crop -> match each spine to book data -> classify new books.
 import { cropBoxToPhoto, ownsBox } from '../shared/geometry';
-import { alignHalves, otherHalf, type Part } from '../shared/overlap';
+import { alignHalves, otherHalf, sectionDuplicates, type Part } from '../shared/overlap';
 import type { Candidate } from '../shared/types';
 import { findOrCreateWork, linkPlacement, recomputePositions } from './books';
 import { copyCovers, kickCovers, searchCovers } from './covers';
@@ -204,9 +204,11 @@ async function readCrop(env: Env, cropId: number, baseUrl: string): Promise<void
   }
 
   await run(env.DB, "UPDATE photo_crops SET status = 'done', error = NULL WHERE id = ?", cropId);
-  // A left/right part photo: drop books that are also in the other part's photo, before matching.
-  if (photo.part !== 'whole' && ids.length) {
-    await dedupeHalves(env, photo.id, photo.bookcase_id, photo.part, crop.shelf_idx, shelf.id);
+  if (ids.length) {
+    // Spines read twice where this photo's sections overlap; then, for a left/right part photo,
+    // books also in the other part's photo. Both before matching, so nothing is added twice.
+    await dedupeSections(env, photo.id, crop.shelf_idx, shelf.id);
+    if (photo.part !== 'whole') await dedupeHalves(env, photo.id, photo.bookcase_id, photo.part, crop.shelf_idx, shelf.id);
     const still = await all<{ id: number }>(env.DB, "SELECT id FROM placements WHERE crop_id = ? AND match_state = 'pending'", cropId);
     ids.splice(0, ids.length, ...still.map((r) => r.id));
   }
@@ -254,7 +256,7 @@ export async function dedupeHalves(
   );
   if (!counterpart || (await unread(counterpart.id)) > 0) return 0;
 
-  type Row = { id: number; bbox: string; match_state: string; title: string | null; copy_id: number | null; personal: number };
+  type Row = Sighting;
   const load = (pid: number) =>
     all<Row>(
       env.DB,
@@ -277,49 +279,89 @@ export async function dedupeHalves(
   const head = rightRows.filter((r) => cx(r) <= 0.7).slice(0, 15);
   const pairs = alignHalves(tail.map((r) => r.title), head.map((r) => r.title));
 
-  const rank = (r: Row) => (r.match_state === 'pending' ? 0 : r.match_state === 'review' ? 1 : 2);
   let removed = 0;
   for (const [li, ri] of pairs) {
-    const l = tail[li];
-    const r = head[ri];
-    // Drop the less settled sighting; between two catalogued ones, keep the copy with personal details.
-    let drop = rank(r) <= rank(l) ? r : l;
-    if (rank(l) === 2 && rank(r) === 2 && r.personal && !l.personal) drop = l;
-    const keep = drop === r ? l : r;
-    if (drop.match_state !== 'pending' && !merge) continue; // catalogued already: leave for an explicit merge
-    if (drop.copy_id && drop.copy_id === keep.copy_id) {
-      // Same copy seen twice: just drop the extra sighting.
-    } else if (drop.copy_id && drop.personal && keep.copy_id) {
-      continue; // both copies have personal details: don't guess, leave both
+    if (await dropDuplicate(env, tail[li], head[ri], merge, 'the other part of the shelf')) removed++;
+  }
+  if (merge && removed) await run(env.DB, 'DELETE FROM works WHERE NOT EXISTS (SELECT 1 FROM copies WHERE work_id = works.id)');
+  return removed;
+}
+
+type Sighting = { id: number; bbox: string; match_state: string; title: string | null; copy_id: number | null; personal: number };
+
+/**
+ * Two sightings of one book: keep one. Normally only a sighting not yet matched is dropped, so the
+ * catalog doesn't change; with `merge`, catalogued ones are merged too. Drops the less settled
+ * sighting (then the looser outline); never drops a copy with personal details (notes, rating,
+ * loan, owner) in favour of another copy. Returns whether a sighting was dropped.
+ */
+async function dropDuplicate(env: Env, a: Sighting, b: Sighting, merge: boolean, where: string): Promise<boolean> {
+  const rank = (r: Sighting) => (r.match_state === 'pending' ? 0 : r.match_state === 'review' ? 1 : 2);
+  const width = (r: Sighting) => (JSON.parse(r.bbox) as { w: number }).w;
+  let drop = rank(b) < rank(a) ? b : rank(a) < rank(b) ? a : width(b) >= width(a) ? b : a;
+  if (rank(a) === 2 && rank(b) === 2) {
+    if (b.personal && !a.personal) drop = a;
+    else if (a.personal && !b.personal) drop = b;
+  }
+  const keep = drop === a ? b : a;
+  if (drop.match_state !== 'pending' && !merge) return false; // catalogued already: leave for an explicit merge
+  if (drop.copy_id && drop.copy_id !== keep.copy_id && drop.personal && keep.copy_id) return false; // both copies have details: don't guess
+  const res = await run(env.DB, "UPDATE placements SET match_state = 'duplicate', current = 0 WHERE id = ? AND current = 1", drop.id);
+  if (!res.meta.changes) return false;
+  await run(
+    env.DB,
+    `UPDATE review_items SET state = 'resolved', resolution = 'duplicate: same book in ${where}', resolved_at = datetime('now') WHERE placement_id = ? AND state != 'resolved'`,
+    drop.id,
+  );
+  // A copy that only existed because of the duplicate sighting goes too.
+  if (drop.copy_id && drop.copy_id !== keep.copy_id) {
+    if (!keep.copy_id && keep.match_state !== 'pending') {
+      // The kept sighting was waiting for review: give it the dropped one's copy instead.
+      await run(env.DB, "UPDATE placements SET copy_id = ?, match_state = 'matched' WHERE id = ?", drop.copy_id, keep.id);
+      await run(
+        env.DB,
+        `UPDATE review_items SET state = 'resolved', resolution = 'matched via ${where}', resolved_at = datetime('now') WHERE placement_id = ? AND state != 'resolved'`,
+        keep.id,
+      );
+    } else {
+      await run(
+        env.DB,
+        `DELETE FROM copies WHERE id = ? AND notes IS NULL AND rating IS NULL AND read_status IS NULL AND loaned_to IS NULL AND owner IS NULL
+           AND NOT EXISTS (SELECT 1 FROM placements x WHERE x.copy_id = copies.id AND x.match_state != 'duplicate')`,
+        drop.copy_id,
+      );
+      await run(env.DB, "UPDATE placements SET copy_id = NULL WHERE copy_id = ? AND NOT EXISTS (SELECT 1 FROM copies WHERE id = ?)", drop.copy_id, drop.copy_id);
     }
-    const res = await run(env.DB, "UPDATE placements SET match_state = 'duplicate', current = 0 WHERE id = ? AND current = 1", drop.id);
-    if (!res.meta.changes) continue;
-    removed++;
-    await run(
-      env.DB,
-      "UPDATE review_items SET state = 'resolved', resolution = 'duplicate of the other part of the shelf', resolved_at = datetime('now') WHERE placement_id = ? AND state != 'resolved'",
-      drop.id,
-    );
-    // A copy that only existed because of the duplicate sighting goes too.
-    if (drop.copy_id && drop.copy_id !== keep.copy_id) {
-      if (!keep.copy_id && keep.match_state !== 'pending') {
-        // The kept sighting was waiting for review: give it the dropped one's copy instead.
-        await run(env.DB, "UPDATE placements SET copy_id = ?, match_state = 'matched' WHERE id = ?", drop.copy_id, keep.id);
-        await run(
-          env.DB,
-          "UPDATE review_items SET state = 'resolved', resolution = 'matched via the other part of the shelf', resolved_at = datetime('now') WHERE placement_id = ? AND state != 'resolved'",
-          keep.id,
-        );
-      } else {
-        await run(
-          env.DB,
-          `DELETE FROM copies WHERE id = ? AND notes IS NULL AND rating IS NULL AND read_status IS NULL AND loaned_to IS NULL AND owner IS NULL
-             AND NOT EXISTS (SELECT 1 FROM placements x WHERE x.copy_id = copies.id AND x.match_state != 'duplicate')`,
-          drop.copy_id,
-        );
-        await run(env.DB, "UPDATE placements SET copy_id = NULL WHERE copy_id = ? AND NOT EXISTS (SELECT 1 FROM copies WHERE id = ?)", drop.copy_id, drop.copy_id);
-      }
-    }
+  }
+  return true;
+}
+
+/**
+ * Once every section of a shelf in this photo has been read, drop spines read twice where two
+ * sections overlap (see sectionDuplicates). With `merge`, catalogued duplicates are merged too
+ * (Check for duplicates on the bookcase page). Safe to repeat. Returns how many were dropped.
+ */
+export async function dedupeSections(env: Env, photoId: number, shelfIdx: number, shelfId: number, merge = false): Promise<number> {
+  const unread = await first<{ n: number; sections: number }>(
+    env.DB,
+    "SELECT SUM(status IN ('planned', 'uploaded')) AS n, COUNT(*) AS sections FROM photo_crops WHERE photo_id = ? AND shelf_idx = ?",
+    photoId,
+    shelfIdx,
+  );
+  if (!unread || unread.n > 0 || unread.sections < 2) return 0;
+  const rows = await all<Sighting & { crop_id: number | null }>(
+    env.DB,
+    `SELECT p.id, p.bbox, p.match_state, p.copy_id, p.crop_id, COALESCE(w.title, p.read_title) AS title,
+            (c.notes IS NOT NULL OR c.rating IS NOT NULL OR c.read_status IS NOT NULL OR c.loaned_to IS NOT NULL OR c.owner IS NOT NULL) AS personal
+       FROM placements p LEFT JOIN copies c ON c.id = p.copy_id LEFT JOIN works w ON w.id = c.work_id
+      WHERE p.photo_id = ? AND p.shelf_id = ? AND p.current = 1 AND p.bbox IS NOT NULL AND p.match_state NOT IN ('not_book', 'duplicate')`,
+    photoId,
+    shelfId,
+  );
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  let removed = 0;
+  for (const [a, b] of sectionDuplicates(rows.map((r) => ({ id: r.id, crop_id: r.crop_id, title: r.title, bbox: JSON.parse(r.bbox) })))) {
+    if (await dropDuplicate(env, byId.get(a)!, byId.get(b)!, merge, 'an overlapping section of the photo')) removed++;
   }
   if (merge && removed) await run(env.DB, 'DELETE FROM works WHERE NOT EXISTS (SELECT 1 FROM copies WHERE work_id = works.id)');
   return removed;

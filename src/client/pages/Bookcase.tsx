@@ -177,16 +177,21 @@ export function Bookcase() {
           </div>
         );
       })}
-      {d.photos.some((p) => p.part === 'left') && d.photos.some((p) => p.part === 'right') && (
+      {shown.length > 0 && (
         <div className="row between small">
-          <span className="muted">{dedupe ?? 'Photographed in two parts. Books seen in both are counted once.'}</span>
+          <span className="muted">
+            {dedupe ??
+              (d.photos.some((p) => p.part === 'left') && d.photos.some((p) => p.part === 'right')
+                ? 'Photographed in two parts. Books seen in both are counted once.'
+                : 'A book counted twice (e.g. where two parts of the photo overlap) can be merged.')}
+          </span>
           <button
             disabled={dedupe === 'Checking…'}
             onClick={async () => {
               setDedupe('Checking…');
               try {
                 const r = await api<{ removed: number }>(`/bookcases/${id}/dedupe-halves`, { method: 'POST' });
-                setDedupe(r.removed ? `Merged ${r.removed} book${r.removed === 1 ? '' : 's'} that both photos showed.` : 'No duplicates between the two parts.');
+                setDedupe(r.removed ? `Merged ${r.removed} book${r.removed === 1 ? '' : 's'} that had been counted twice.` : 'No books counted twice.');
                 load();
                 reloadCatalog();
               } catch (e) {

@@ -1,4 +1,6 @@
 // Split shelves: a wide shelf photographed as a left part and a right part, with some books in both.
+import { outlinesOverlap } from './compare';
+import type { Rect } from './geometry';
 import { titleSimilarity } from './text';
 
 export const PARTS = ['whole', 'left', 'right'] as const;
@@ -58,4 +60,33 @@ export function shelfOrderKey(part: Part | null | undefined, x: number): number 
   if (part === 'left') return x * 0.5;
   if (part === 'right') return 0.5 + x * 0.5;
   return x;
+}
+
+/**
+ * Spines read twice where two sections of one photo overlap. Each section claims the spines whose
+ * centre falls in its part of the shelf, but a loose outline has a shifted centre, so both
+ * sections can claim the same spine. Two sightings from different sections with the same title
+ * and outlines covering the same spot are one book. Returns pairs of row ids, each row used once.
+ */
+export function sectionDuplicates(rows: { id: number; crop_id: number | null; bbox: Rect; title: string | null }[]): [number, number][] {
+  const candidates: { a: number; b: number; title: number }[] = [];
+  for (let i = 0; i < rows.length; i++)
+    for (let j = i + 1; j < rows.length; j++) {
+      const a = rows[i];
+      const b = rows[j];
+      if (a.crop_id == null || b.crop_id == null || a.crop_id === b.crop_id) continue;
+      if (!a.title?.trim() || !b.title?.trim()) continue;
+      const t = titleSimilarity(a.title, b.title);
+      if (t >= 0.9 && outlinesOverlap(a.bbox, b.bbox)) candidates.push({ a: i, b: j, title: t });
+    }
+  candidates.sort((x, y) => y.title - x.title);
+  const used = new Set<number>();
+  const pairs: [number, number][] = [];
+  for (const c of candidates) {
+    if (used.has(c.a) || used.has(c.b)) continue;
+    used.add(c.a);
+    used.add(c.b);
+    pairs.push([rows[c.a].id, rows[c.b].id]);
+  }
+  return pairs;
 }

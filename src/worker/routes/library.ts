@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { recomputePositions } from '../books';
 import { all, ensureShelves, first, insertId, parseJson, run } from '../db';
-import { dedupeHalves } from '../pipeline';
+import { dedupeHalves, dedupeSections } from '../pipeline';
 import type { Env } from '../env';
 import { COVER_COLS } from '../covers';
 
@@ -172,8 +172,11 @@ library.post('/bookcases/:id/dedupe-halves', async (c) => {
   );
   let removed = 0;
   for (const s of shelves) {
-    if (!s.left_photo) continue;
-    removed += await dedupeHalves(c.env, s.left_photo, id, 'left', s.idx, s.shelf_id, true);
+    // Spines read twice where a photo's sections overlap, in every photo currently on this shelf…
+    const photos = await all<{ photo_id: number }>(db, 'SELECT DISTINCT photo_id FROM placements WHERE shelf_id = ? AND current = 1 AND photo_id IS NOT NULL', s.shelf_id);
+    for (const ph of photos) removed += await dedupeSections(c.env, ph.photo_id, s.idx, s.shelf_id, true);
+    // …and books in both the left and right photo of a split shelf.
+    if (s.left_photo) removed += await dedupeHalves(c.env, s.left_photo, id, 'left', s.idx, s.shelf_id, true);
   }
   if (removed) await recomputePositions(db, shelves.map((s) => s.shelf_id));
   return c.json({ removed });
