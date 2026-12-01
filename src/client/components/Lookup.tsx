@@ -26,7 +26,15 @@ export function CandidateList({ candidates, onPick, busy }: { candidates: Candid
               {c.publish_year ? ` · ${c.publish_year}` : ''}
               {c.language ? ` · ${LANGUAGES[c.language] ?? c.language}` : ''}
               {' · '}
-              {c.source === 'claude' ? 'as read from the photo' : c.source === 'openlibrary' ? 'Open Library' : c.source === 'googlebooks' ? 'Google Books' : 'entered'}
+              {c.source === 'catalog'
+                ? 'already in your catalog'
+                : c.source === 'claude'
+                  ? 'as read from the photo'
+                  : c.source === 'openlibrary'
+                    ? 'Open Library'
+                    : c.source === 'googlebooks'
+                      ? 'Google Books'
+                      : 'entered'}
             </div>
           </div>
           <button className="primary" disabled={busy} onClick={() => onPick(c)}>

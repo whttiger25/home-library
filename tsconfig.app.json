@@ -26,6 +26,8 @@
   ],
   "exclude": [
     "test/covers.test.ts",
-    "test/config.test.ts"
+    "test/config.test.ts",
+    "test/fake-d1.ts",
+    "test/catalog.test.ts"
   ]
 }

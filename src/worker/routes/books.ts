@@ -2,10 +2,10 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { AGE_BAND_IDS, SIZE_CLASSES, type Candidate } from '../../shared/types';
-import { findOrCreateWork, recomputePositions } from '../books';
+import { recomputePositions } from '../books';
 import { all, first, insertId, parseJson, run } from '../db';
 import type { Env } from '../env';
-import { CandidateBody } from './review';
+import { CandidateBody, workFor } from './review';
 import { COVER_COLS, kickCovers, removePhotoCover, setPhotoCover, usePhotoCover } from '../covers';
 
 export const books = new Hono<{ Bindings: Env }>();
@@ -196,7 +196,8 @@ books.post('/books', async (c) => {
     .object({ candidate: CandidateBody, shelf_id: z.number().int().nullish(), position: z.number().int().min(1).nullish() })
     .parse(await c.req.json());
   const db = c.env.DB;
-  const w = await findOrCreateWork(db, body.candidate as Candidate);
+  const w = await workFor(db, body.candidate as Candidate);
+  if (!w) return c.json({ error: 'That book is no longer in the catalog.' }, 404);
   await usePhotoCover(db, w.id, body.candidate.photo_cover);
   c.executionCtx.waitUntil(kickCovers(c.env));
   const copyId = await insertId(db, 'INSERT INTO copies (work_id) VALUES (?)', w.id);

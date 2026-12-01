@@ -11,6 +11,8 @@
     "test/covers.test.ts",
     "test/config.test.ts",
     "src/worker",
-    "src/shared"
+    "src/shared",
+    "test/fake-d1.ts",
+    "test/catalog.test.ts"
   ]
 }

@@ -1,6 +1,6 @@
 // Creating/finding works and copies, and linking a placement to a book.
 import { shelfOrderKey, type Part } from '../shared/overlap';
-import { workKey } from '../shared/text';
+import { normalizeTitle, workKey } from '../shared/text';
 import type { Candidate } from '../shared/types';
 import { all, first, insertId, run } from './db';
 
@@ -9,7 +9,8 @@ export async function findOrCreateWork(db: D1Database, c: Candidate): Promise<{ 
   const existing =
     (c.ol_key && (await first<{ id: number }>(db, 'SELECT id FROM works WHERE ol_key = ?', c.ol_key))) ||
     (c.gb_id && (await first<{ id: number }>(db, 'SELECT id FROM works WHERE gb_id = ?', c.gb_id))) ||
-    (await first<{ id: number }>(db, 'SELECT id FROM works WHERE norm_key = ?', key));
+    (await first<{ id: number }>(db, 'SELECT id FROM works WHERE norm_key = ?', key)) ||
+    (await sameTitleIgnoringMissingAuthor(db, c));
   if (existing) {
     // Fill gaps from the new candidate without overwriting user edits.
     await run(
@@ -50,6 +51,22 @@ export async function findOrCreateWork(db: D1Database, c: Candidate): Promise<{ 
 }
 
 /**
+ * The duplicate check keys on title + first author's surname, so a spine without an author (or a
+ * hand-entered book without one) used to look like a different book. When one side has no author
+ * and exactly one book in the catalog has that title, it's the same book.
+ */
+async function sameTitleIgnoringMissingAuthor(db: D1Database, c: Candidate): Promise<{ id: number } | null> {
+  if (c.ol_key || c.gb_id) return null; // database records carry their own identity
+  const title = normalizeTitle(c.title);
+  if (!title) return null;
+  const same = await all<{ id: number; norm_key: string }>(db, 'SELECT id, norm_key FROM works WHERE norm_key LIKE ?', `${title}|%`);
+  if (same.length !== 1) return null;
+  const noAuthorHere = (c.authors ?? []).every((a) => !a.trim());
+  const noAuthorThere = same[0].norm_key.endsWith('|');
+  return noAuthorHere || noAuthorThere ? { id: same[0].id } : null;
+}
+
+/**
  * Link a placement to a work. On a rescan, reuse the copy that was previously seen on the same
  * bookcase, or one that has gone missing from elsewhere, so notes and ratings survive and
  * moved books are not duplicated.
@@ -77,7 +94,10 @@ export async function linkPlacement(db: D1Database, placementId: number, workId:
         AND NOT EXISTS (SELECT 1 FROM placements mine WHERE mine.photo_id = ? AND mine.copy_id = old.copy_id)
         -- a book seen right now in the other part of this same shelf is a different book, not this one
         AND NOT (old.current = 1 AND old.shelf_id = ? AND old.part IS NOT NULL AND old.part = ?)
-      ORDER BY old.current DESC, (old.shelf_id = ?) DESC, old.seen_at DESC
+      -- Prefer: the copy last seen on this very shelf; then one that isn't on any shelf right now
+      -- (it went missing, or was taken from here); only then one still recorded on another shelf
+      -- of this bookcase, which may well still be there (e.g. a second copy of the same book).
+      ORDER BY (old.shelf_id = ? AND old.current = 1) DESC, (old.current = 0) DESC, (old.shelf_id = ?) DESC, old.seen_at DESC
       LIMIT 1`,
     p.shelf_id,
     workId,
@@ -85,6 +105,7 @@ export async function linkPlacement(db: D1Database, placementId: number, workId:
     p.photo_id ?? -1,
     p.shelf_id,
     p.part === 'left' ? 'right' : p.part === 'right' ? 'left' : '-',
+    p.shelf_id,
     p.shelf_id,
   );
 

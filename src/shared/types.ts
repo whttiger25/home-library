@@ -42,7 +42,9 @@ export interface Candidate {
   page_count?: number | null;
   ol_key?: string | null;
   gb_id?: string | null;
-  source: 'openlibrary' | 'googlebooks' | 'claude' | 'manual';
+  source: 'openlibrary' | 'googlebooks' | 'claude' | 'manual' | 'catalog';
+  /** Set for books already in your catalog: choosing it links to that book rather than adding one. */
+  work_id?: number;
   score?: number;
 }
 

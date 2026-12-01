@@ -251,11 +251,22 @@ console.log('phase 2: rescan summary and decisions');
 let rq2 = await call('/review');
 const thomas1 = rq2.items.find((i) => i.read_title === 'Thomas the Tank Engine' && i.shelf === 1);
 await call(`/review/${thomas1.id}/resolve`, { method: 'POST', json: { action: 'accept', candidate: thomas1.candidates[0] } });
-const thomasCopy = (await call('/catalog')).books.find((x) => x.title === 'Thomas the Tank Engine').copy_id;
+const thomasCopy = (await call('/catalog')).books.find((x) => x.title === 'Thomas the Tank Engine' && x.location?.shelf === 1).copy_id;
+const thomasCount = () => call('/catalog').then((r) => r.books.filter((x) => x.title === 'Thomas the Tank Engine').length);
+const thomases = await thomasCount();
+
+console.log('rescanning reconnects a book identified by hand (no database has it)');
 const p2b = await scanPhoto("Bookcase #1 Hannah's room, shelf 1");
 check(p2b.photo.replaced > 0, 'rescan is flagged as replacing earlier sightings');
 let ch = await call(`/photos/${p2b.id}/changes`);
-check(ch.unchanged >= 2 && ch.not_seen.some((n) => n.copy_id === thomasCopy), `changes: ${ch.unchanged} unchanged, not seen: ${ch.not_seen.map((n) => n.title).join(', ')}`);
+check(!ch.not_seen.some((n) => n.copy_id === thomasCopy) && ch.added.length === 0, `Thomas (read with medium confidence) linked back to your entry automatically: ${ch.unchanged} unchanged`);
+check(!(await call('/review')).items.some((i) => i.read_title === 'Thomas the Tank Engine' && i.shelf === 1 && i.bookcase === 'Bookcase #1' && i.photo_id === p2b.id), 'and it did not go to review');
+check((await thomasCount()) === thomases, 'no duplicate Thomas');
+
+console.log('phase 2: taken away, then loaned');
+const p2away = await scanPhoto("Bookcase #1 Hannah's room, shelf 1", 1799);
+ch = await call(`/photos/${p2away.id}/changes`);
+check(ch.not_seen.some((n) => n.copy_id === thomasCopy), `not seen: ${ch.not_seen.map((n) => n.title).join(', ')}`);
 await call(`/copies/${thomasCopy}/not-seen`, { method: 'POST', json: { action: 'loaned', loaned_to: 'Sam' } });
 cat = (await call('/catalog')).books;
 check(cat.find((x) => x.copy_id === thomasCopy).status === 'loaned' && cat.find((x) => x.copy_id === thomasCopy).loaned_to === 'Sam', 'marked as loaned to Sam');
@@ -263,24 +274,61 @@ check(cat.find((x) => x.copy_id === thomasCopy).status === 'loaned' && cat.find(
 console.log('phase 2: the loaned book comes back, on a different bookcase');
 const p2c = await scanPhoto('Entire bookcase #2 in Living room');
 check(p2c.parsed.room_name === 'Living room' && p2c.parsed.bookcase_name === 'Bookcase #2', 'new room and bookcase');
-rq2 = await call('/review');
-const thomas2 = rq2.items.find((i) => i.read_title === 'Thomas the Tank Engine' && i.room === 'Living room');
-await call(`/review/${thomas2.id}/resolve`, { method: 'POST', json: { action: 'accept', candidate: thomas2.candidates[0] } });
 cat = (await call('/catalog')).books;
 const back = cat.find((x) => x.copy_id === thomasCopy);
-check(back.status === 'on_shelf' && !back.loaned_to && back.location?.bookcase === 'Bookcase #2', 'same copy, back on a shelf, loan cleared');
-check(cat.filter((x) => x.title === 'Thomas the Tank Engine').length === 1, 'no duplicate Thomas');
+check(back.status === 'on_shelf' && !back.loaned_to && back.location?.bookcase === 'Bookcase #2', 'same copy, matched from your catalog, back on a shelf, loan cleared');
 ch = await call(`/photos/${p2c.id}/changes`);
 check(ch.moved.some((m) => m.copy_id === thomasCopy && m.from.bookcase === 'Bookcase #1' && m.to.bookcase === 'Bookcase #2'), 'changes show it moved from Bookcase #1 to Bookcase #2');
 
 console.log('phase 2: "still here"');
-const p2d = await scanPhoto('Bookcase #2 Living room, shelf 1');
+const p2d = await scanPhoto('Bookcase #2 Living room, shelf 1', 1799);
 ch = await call(`/photos/${p2d.id}/changes`);
 const gone = ch.not_seen.find((n) => n.copy_id === thomasCopy);
 check(gone, 'Thomas not seen in the newest shelf photo');
 await call(`/copies/${thomasCopy}/not-seen`, { method: 'POST', json: { action: 'still_here', placement_id: gone.placement_id } });
 const kept = (await call('/catalog')).books.find((x) => x.copy_id === thomasCopy);
 check(kept.location?.bookcase === 'Bookcase #2' && kept.location.shelf === 1, 'back on Bookcase #2, shelf 1');
+
+console.log('moves noticed in either order');
+// New shelf first: Thomas turns up on Bookcase #1 shelf 1 while still recorded on Bookcase #2.
+const before = await thomasCount();
+const p2m = await scanPhoto("Bookcase #1 Hannah's room, shelf 1");
+ch = await call(`/photos/${p2m.id}/changes`);
+const pm = (ch.possible_moves ?? []).find((m) => m.original_copy_id === thomasCopy);
+check(pm && pm.from.bookcase === 'Bookcase #2' && pm.from_still_recorded, `asks "Moved here?" with where it was: ${JSON.stringify(ch.possible_moves)}`);
+check((await thomasCount()) === before + 1, 'until answered, it is counted as a second copy');
+await call(`/books/${thomasCopy}`, { method: 'PATCH', json: { notes: 'Grandma’s copy' } });
+await call(`/copies/${pm.original_copy_id}/merge`, { method: 'POST', json: { duplicate: pm.copy_id } });
+cat = (await call('/catalog')).books;
+const merged = cat.find((x) => x.copy_id === thomasCopy);
+check((await thomasCount()) === before && merged.location?.bookcase === 'Bookcase #1', '"Yes, it moved": one copy, now on Bookcase #1');
+check((await call(`/books/${thomasCopy}`)).copy.notes === 'Grandma’s copy', 'your notes kept');
+check(!(await call(`/photos/${p2m.id}/changes`)).possible_moves.length, 'question answered');
+// Old shelf rescanned first: no question needed, the same copy simply moves.
+const p2n = await scanPhoto("Bookcase #1 Hannah's room, shelf 1", 1799);
+const p2o = await scanPhoto('Bookcase #2 Living room, shelf 1');
+check((await thomasCount()) === before && (await call('/catalog')).books.find((x) => x.copy_id === thomasCopy).location?.bookcase === 'Bookcase #2', 'old shelf first: same copy moved, no question');
+check(!(await call(`/photos/${p2o.id}/changes`)).possible_moves.length, 'nothing to ask');
+// New shelf first and the question left unanswered, then the old shelf rescanned: answer from the not-seen list.
+const p2q = await scanPhoto("Bookcase #1 Hannah's room, shelf 1"); // turns up on #1 while recorded on #2
+check((await call(`/photos/${p2q.id}/changes`)).possible_moves.length === 1, 'asked (left unanswered)');
+const p2r = await scanPhoto('Bookcase #2 Living room, shelf 1', 1799); // gone from #2
+ch = await call(`/photos/${p2r.id}/changes`);
+const ns = ch.not_seen.find((n) => n.copy_id === thomasCopy);
+check(ns?.seen_elsewhere?.where.bookcase === 'Bookcase #1', `not-seen list says where it turned up: ${JSON.stringify(ns?.seen_elsewhere)}`);
+await call(`/copies/${thomasCopy}/merge`, { method: 'POST', json: { duplicate: ns.seen_elsewhere.copy_id } });
+check((await thomasCount()) === before && (await call('/catalog')).books.find((x) => x.copy_id === thomasCopy).location?.bookcase === 'Bookcase #1', 'merged from the not-seen list too: one copy, on Bookcase #1');
+// "No, I have two": a Thomas on a new bookcase while the others are all still on their shelves.
+const beforeStudy = await thomasCount();
+const p2p = await scanPhoto('Entire bookcase #4 in Study');
+ch = await call(`/photos/${p2p.id}/changes`);
+// The test shelves hold the same books everywhere, so every book on the new bookcase is asked about.
+const newThomases = ch.possible_moves.filter((m) => m.title === 'Thomas the Tank Engine');
+check(newThomases.length >= 1, `asked for each new Thomas: ${newThomases.length} (of ${ch.possible_moves.length} questions)`);
+for (const m of ch.possible_moves) await call(`/copies/${m.copy_id}/separate`, { method: 'POST' });
+check(!(await call(`/photos/${p2p.id}/changes`)).possible_moves.length, '"No, I have two": not asked again');
+check((await thomasCount()) === beforeStudy + newThomases.length, 'and the copies stay separate');
+check(!(await call(`/books/${thomasCopy}`)).copy.separate_copy, 'the original can still be recognised if it moves later');
 
 console.log('phase 2: book page');
 const det = await call(`/books/${signed.copy_id}`);

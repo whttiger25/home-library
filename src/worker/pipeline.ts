@@ -12,6 +12,7 @@ import { all, first, getSetting, insertId, parseJson, run } from './db';
 import type { Env, Job } from './env';
 import { findCandidates, shouldAutoAccept } from './metadata';
 import { ClassifySchema, SpinesSchema, classifyPrompt, readShelfPrompt } from './prompts';
+import { catalogAutoMatch, catalogCandidates } from './catalog';
 
 const MATCH_BATCH = 6; // keeps each job well under the Worker subrequest limit
 const CLASSIFY_BATCH = 20;
@@ -57,6 +58,13 @@ async function relookup(env: Env, reviewIds: number[]): Promise<void> {
       rid,
     );
     if (!item || item.state === 'resolved' || item.match_state !== 'review' || !item.current || !item.read_title?.trim()) continue;
+    const mine = await catalogCandidates(env.DB, { title: item.read_title, author: item.read_author, language: item.read_language });
+    const known = catalogAutoMatch(item.confidence, { title: item.read_title, author: item.read_author }, mine);
+    if (known) {
+      await linkPlacement(env.DB, item.placement_id, known.work_id);
+      await run(env.DB, "UPDATE review_items SET state = 'resolved', resolution = ?, resolved_at = datetime('now') WHERE id = ?", `matched your catalog: ${known.title}`, rid);
+      continue;
+    }
     const candidates = await findCandidates({ title: item.read_title, author: item.read_author, language: item.read_language });
     const best = candidates[0];
     if (best && shouldAutoAccept(item.confidence, { title: item.read_title, author: item.read_author }, best)) {
@@ -66,7 +74,7 @@ async function relookup(env: Env, reviewIds: number[]): Promise<void> {
       await run(env.DB, "UPDATE review_items SET state = 'resolved', resolution = ?, resolved_at = datetime('now') WHERE id = ?", `matched on re-lookup: ${best.title}`, rid);
       if (w.created) newWorks.push(w.id);
     } else {
-      await run(env.DB, 'UPDATE review_items SET candidates = ? WHERE id = ?', JSON.stringify([readAsCandidate(item), ...candidates].slice(0, 4)), rid);
+      await run(env.DB, 'UPDATE review_items SET candidates = ? WHERE id = ?', JSON.stringify([readAsCandidate(item), ...mine, ...candidates].slice(0, 5)), rid);
     }
   }
   for (let i = 0; i < newWorks.length; i += CLASSIFY_BATCH) {
@@ -365,6 +373,15 @@ async function matchPlacements(env: Env, placementIds: number[]): Promise<void> 
       continue;
     }
 
+    // Your own catalog first: a rescanned book (including one identified by hand that no database
+    // has) links back to the entry you already have, notes and all.
+    const mine = await catalogCandidates(env.DB, { title, author: p.read_author, language: p.read_language });
+    const known = catalogAutoMatch(p.confidence, { title, author: p.read_author }, mine);
+    if (known) {
+      await linkPlacement(env.DB, id, known.work_id);
+      continue;
+    }
+
     const candidates = await findCandidates({ title, author: p.read_author, language: p.read_language });
     const best = candidates[0];
     const read = readAsCandidate(p);
@@ -388,7 +405,7 @@ async function matchPlacements(env: Env, placementIds: number[]): Promise<void> 
             : p.confidence === 'medium'
               ? 'Not fully sure of the title'
               : 'Best match is not a close fit';
-      await sendToReview(env, id, reason, [read, ...candidates].slice(0, 4));
+      await sendToReview(env, id, reason, [read, ...mine, ...candidates].slice(0, 5));
     }
   }
   for (let i = 0; i < newWorks.length; i += CLASSIFY_BATCH) {

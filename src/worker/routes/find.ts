@@ -169,9 +169,9 @@ find.get('/photos/:id/changes', async (c) => {
 
   const LOC = `s.idx AS shelf, b.name AS bookcase, r.name AS room`;
   const JOINS = `JOIN shelves s ON s.id = p.shelf_id JOIN bookcases b ON b.id = s.bookcase_id JOIN rooms r ON r.id = b.room_id`;
-  const seen = await all<{ placement_id: number; copy_id: number; title: string; position: number | null; shelf_id: number } & Loc>(
+  const seen = await all<{ placement_id: number; copy_id: number; work_id: number; separate_copy: number; title: string; position: number | null; shelf_id: number } & Loc>(
     db,
-    `SELECT p.id AS placement_id, p.copy_id, w.title, p.position, p.shelf_id, ${LOC}
+    `SELECT p.id AS placement_id, p.copy_id, c.work_id, c.separate_copy, w.title, p.position, p.shelf_id, ${LOC}
        FROM placements p ${JOINS} JOIN copies c ON c.id = p.copy_id JOIN works w ON w.id = c.work_id
       WHERE p.photo_id = ? AND p.crop_id IS NOT NULL AND p.copy_id IS NOT NULL
       ORDER BY s.idx, p.position`,
@@ -202,10 +202,39 @@ find.get('/photos/:id/changes', async (c) => {
     else unchanged++;
   }
 
+  // Possible moves: a book this photo added while another copy of it is recorded on another shelf
+  // (still there, if that shelf hasn't been rescanned yet). Same book moved, or really two copies?
+  const possibleMoves: unknown[] = [];
+  for (const s of seen) {
+    if (prevByCopy.has(s.copy_id) || s.separate_copy) continue; // only books this photo added
+    const other = await first<{ copy_id: number; current: number; shelf_id: number } & Loc>(
+      db,
+      `SELECT c.id AS copy_id, p.current, p.shelf_id, p.position, ${LOC}
+         FROM copies c JOIN placements p ON p.id = (
+                SELECT y.id FROM placements y WHERE y.copy_id = c.id AND (y.photo_id IS NULL OR y.photo_id != ?) ORDER BY y.current DESC, y.seen_at DESC LIMIT 1)
+         ${JOINS}
+        WHERE c.work_id = ? AND c.id != ? AND c.separate_copy = 0 AND c.status IN ('on_shelf', 'missing', 'loaned') AND p.shelf_id != ?
+        ORDER BY p.current DESC, p.seen_at DESC LIMIT 1`,
+      id,
+      s.work_id,
+      s.copy_id,
+      s.shelf_id,
+    );
+    if (other)
+      possibleMoves.push({
+        copy_id: s.copy_id, // the copy this photo added
+        original_copy_id: other.copy_id, // the one already in the catalog (keeps its notes)
+        title: s.title,
+        from: { room: other.room, bookcase: other.bookcase, shelf: other.shelf, position: other.position },
+        from_still_recorded: Boolean(other.current),
+        to: { room: s.room, bookcase: s.bookcase, shelf: s.shelf, position: s.position },
+      });
+  }
+
   // Sightings this photo replaced whose book wasn't seen anywhere since.
-  const notSeen = await all<{ placement_id: number; copy_id: number; title: string; status: string } & Loc>(
+  const notSeen = await all<{ placement_id: number; copy_id: number; work_id: number; separate_copy: number; seen_at: string; title: string; status: string } & Loc>(
     db,
-    `SELECT p.id AS placement_id, p.copy_id, w.title, c.status, p.position, ${LOC}
+    `SELECT p.id AS placement_id, p.copy_id, c.work_id, c.separate_copy, p.seen_at, w.title, c.status, p.position, ${LOC}
        FROM placements p ${JOINS} JOIN copies c ON c.id = p.copy_id JOIN works w ON w.id = c.work_id
       WHERE p.retired_by_photo = ? AND NOT EXISTS (SELECT 1 FROM placements x WHERE x.copy_id = p.copy_id AND x.current = 1)
       ORDER BY s.idx, p.position`,
@@ -216,9 +245,88 @@ find.get('/photos/:id/changes', async (c) => {
     added,
     moved,
     unchanged,
-    not_seen: notSeen.map((n) => ({ placement_id: n.placement_id, copy_id: n.copy_id, title: n.title, status: n.status, was: { room: n.room, bookcase: n.bookcase, shelf: n.shelf, position: n.position } })),
+    possible_moves: possibleMoves,
+    not_seen: await Promise.all(
+      notSeen.map(async (n) => ({
+        placement_id: n.placement_id,
+        copy_id: n.copy_id,
+        title: n.title,
+        status: n.status,
+        was: { room: n.room, bookcase: n.bookcase, shelf: n.shelf, position: n.position },
+        // Another copy of this book, first seen elsewhere after this one was last seen: probably this book, moved.
+        seen_elsewhere: n.separate_copy ? null : await seenElsewhere(db, n),
+      })),
+    ),
   });
 });
+
+async function seenElsewhere(db: D1Database, n: { copy_id: number; work_id: number; seen_at: string }) {
+  const r = await first<{ copy_id: number; shelf: number; bookcase: string; room: string; position: number | null }>(
+    db,
+    `SELECT c.id AS copy_id, s.idx AS shelf, b.name AS bookcase, r.name AS room, p.position
+       FROM copies c JOIN placements p ON p.copy_id = c.id AND p.current = 1
+       JOIN shelves s ON s.id = p.shelf_id JOIN bookcases b ON b.id = s.bookcase_id JOIN rooms r ON r.id = b.room_id
+      WHERE c.work_id = ? AND c.id != ? AND c.separate_copy = 0 AND c.created_at >= ?
+      ORDER BY p.seen_at DESC LIMIT 1`,
+    n.work_id,
+    n.copy_id,
+    n.seen_at,
+  );
+  return r ? { copy_id: r.copy_id, where: { room: r.room, bookcase: r.bookcase, shelf: r.shelf, position: r.position } } : null;
+}
+
+/**
+ * "Yes, it moved": two copies of a book are one. Keeps the original copy (with its notes, rating,
+ * loans) at the new location; the duplicate's sightings move onto it and the duplicate is removed.
+ */
+find.post('/copies/:id/merge', async (c) => {
+  const db = c.env.DB;
+  const keep = Number(c.req.param('id'));
+  const { duplicate } = z.object({ duplicate: z.number().int() }).parse(await c.req.json());
+  const both = await all<Record<string, unknown> & { id: number; work_id: number; tags: string }>(db, 'SELECT * FROM copies WHERE id IN (?, ?)', keep, duplicate);
+  const k = both.find((x) => x.id === keep);
+  const d = both.find((x) => x.id === duplicate);
+  if (!k || !d || keep === duplicate) return c.json({ error: 'not found' }, 404);
+  if (k.work_id !== d.work_id) return c.json({ error: 'These are different books.' }, 400);
+  const shelves = (await all<{ shelf_id: number }>(db, 'SELECT DISTINCT shelf_id FROM placements WHERE copy_id IN (?, ?) AND current = 1', keep, duplicate)).map((r) => r.shelf_id);
+  // The book is where the duplicate was seen: the original's old sighting is no longer current.
+  const dupCurrent = await first<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM placements WHERE copy_id = ? AND current = 1', duplicate);
+  if (dupCurrent?.n) await run(db, 'UPDATE placements SET current = 0 WHERE copy_id = ? AND current = 1', keep);
+  await run(db, 'UPDATE placements SET copy_id = ? WHERE copy_id = ?', keep, duplicate);
+  // Anything noted only on the duplicate carries over; the original's own details win.
+  const fill = ['read_status', 'rating', 'notes', 'owner', 'condition', 'est_value', 'giveaway'] as const;
+  const tags = [...new Set([...parseJsonArr(k.tags), ...parseJsonArr(d.tags)])];
+  await run(
+    db,
+    `UPDATE copies SET ${fill.map((f) => `${f} = COALESCE(${f}, ?)`).join(', ')}, tags = ?, updated_at = datetime('now') WHERE id = ?`,
+    ...fill.map((f) => (d[f] as unknown) ?? null),
+    JSON.stringify(tags),
+    keep,
+  );
+  // Seen on a shelf now, so it's back: no longer missing or out on loan.
+  if (dupCurrent?.n) await run(db, "UPDATE copies SET status = 'on_shelf', loaned_to = NULL, loaned_at = NULL WHERE id = ?", keep);
+  await run(db, 'DELETE FROM copies WHERE id = ?', duplicate);
+  if (shelves.length) await recomputePositions(db, shelves);
+  return c.json({ ok: true, copy_id: keep });
+});
+
+/**
+ * "No, I have two": this (newer) copy is a second copy, so stop asking whether it's the other one
+ * moved. Only this copy is marked: the original can still be recognised if it moves later.
+ */
+find.post('/copies/:id/separate', async (c) => {
+  await run(c.env.DB, 'UPDATE copies SET separate_copy = 1 WHERE id = ?', Number(c.req.param('id')));
+  return c.json({ ok: true });
+});
+
+function parseJsonArr(s: unknown): string[] {
+  try {
+    const v = JSON.parse(String(s ?? '[]'));
+    return Array.isArray(v) ? v.map(String) : [];
+  } catch {
+    return [];
+  }
+}
 
 /** Decide what happened to a book a rescan didn't see. */
 find.post('/copies/:id/not-seen', async (c) => {

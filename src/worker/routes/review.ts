@@ -12,6 +12,7 @@ import { all, first, parseJson, run } from '../db';
 import type { Env } from '../env';
 import { findCandidates, lookupIsbn, takeSourceStatus } from '../metadata';
 import { CoverSchema, coverPrompt } from '../prompts';
+import { catalogCandidates } from '../catalog';
 
 export const review = new Hono<{ Bindings: Env }>();
 
@@ -29,7 +30,8 @@ export const CandidateBody = z.object({
   page_count: z.number().nullish(),
   ol_key: z.string().nullish(),
   gb_id: z.string().nullish(),
-  source: z.enum(['openlibrary', 'googlebooks', 'claude', 'manual']).default('manual'),
+  source: z.enum(['openlibrary', 'googlebooks', 'claude', 'manual', 'catalog']).default('manual'),
+  work_id: z.number().int().optional(),
   score: z.number().optional(),
 });
 
@@ -105,6 +107,15 @@ review.post('/review/deeper', async (c) => {
   return c.json({ moved: r.meta.changes });
 });
 
+/** The work a chosen candidate stands for: an existing catalog book (work_id), or found/created from the candidate. */
+export async function workFor(db: D1Database, c: Candidate): Promise<{ id: number; created: boolean } | null> {
+  if (c.work_id != null) {
+    const w = await first<{ id: number }>(db, 'SELECT id FROM works WHERE id = ?', c.work_id);
+    return w ? { id: w.id, created: false } : null;
+  }
+  return findOrCreateWork(db, c);
+}
+
 async function resolveItem(env: Env, itemId: number, resolution: string) {
   await run(env.DB, "UPDATE review_items SET state = 'resolved', resolution = ?, resolved_at = datetime('now') WHERE id = ?", resolution, itemId);
 }
@@ -138,7 +149,8 @@ review.post('/review/:id/resolve', async (c) => {
     return c.json({ ok: true });
   }
 
-  const w = await findOrCreateWork(c.env.DB, body.candidate as Candidate);
+  const w = await workFor(c.env.DB, body.candidate as Candidate);
+  if (!w) return c.json({ error: 'That book is no longer in the catalog.' }, 404);
   await usePhotoCover(c.env.DB, w.id, body.candidate.photo_cover);
   const copyId = await linkPlacement(c.env.DB, item.placement_id, w.id);
   await resolveItem(c.env, id, `accepted: ${body.candidate.title}`);
@@ -180,8 +192,10 @@ review.get('/lookup/search', async (c) => {
   const language = c.req.query('language') || null;
   if (!title.trim()) return c.json({ candidates: [] });
   takeSourceStatus();
+  // Your own catalog first: the book may already be in it (e.g. one identified by hand before).
+  const mine = await catalogCandidates(c.env.DB, { title, author, language });
   const candidates = await findCandidates({ title, author, language });
-  return c.json({ candidates, sources: takeSourceStatus() });
+  return c.json({ candidates: [...mine, ...candidates], sources: takeSourceStatus() });
 });
 
 /** Identify a book from a cover photo (front or back). Body: image/jpeg. */

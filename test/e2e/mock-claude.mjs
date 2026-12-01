@@ -62,7 +62,8 @@ function reply(body) {
       spines: [
         spine(0, { spine_text: 'MATILDA ROALD DAHL', title: haiku ? 'Matlock' : 'Matilda', author: 'Roald Dahl', confidence: 'high' }),
         ...(haiku ? [] : [spine(1, { spine_text: '¿DÓNDE ESTÁ SPOT? ERIC HILL', title: '¿Dónde está Spot?', author: 'Eric Hill', language: 'es', confidence: sonnet ? 'medium' : 'high' })]),
-        spine(2, { spine_text: 'THOMAS', title: 'Thomas the Tank Engine', author: '', series: 'Thomas & Friends', confidence: 'medium' }),
+        // A 1799 px wide shelf crop is the same shelf with Thomas taken away (for rescan tests).
+        ...(W === 1799 ? [] : [spine(2, { spine_text: 'THOMAS', title: 'Thomas the Tank Engine', author: '', series: 'Thomas & Friends', confidence: 'medium' })]),
         spine(3, { spine_text: '', title: '', author: '', confidence: 'low', notes: 'spine blank' }),
         spine(4, { spine_text: '', title: '', author: '', confidence: 'high', is_book: false, notes: 'storage box' }),
       ],

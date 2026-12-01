@@ -1,27 +1,9 @@
 // Cover copies, tested against a real SQLite database (Node's built-in one, with the app's
 // migrations) and fake R2 / queue / book-database servers.
-import { readdirSync, readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { COVER_COLS, copyCovers, hasCover, coverSizes, coverStatus, coverUpkeep, findMissingCover, googleVariants, jpegWidth, markBlank, removePhotoCover, searchCovers, setPhotoCover, usePhotoCover } from '../src/worker/covers';
 import type { Env } from '../src/worker/env';
-
-/** Just enough of D1 for the app's helpers, on top of SQLite. */
-function fakeD1(): D1Database {
-  const sql = new DatabaseSync(':memory:');
-  for (const f of readdirSync('migrations').sort()) sql.exec(readFileSync(`migrations/${f}`, 'utf8'));
-  const prepare = (q: string) => {
-    let params: unknown[] = [];
-    const stmt = {
-      bind: (...p: unknown[]) => ((params = p), stmt),
-      all: async () => ({ results: sql.prepare(q).all(...(params as never[])) }),
-      first: async () => sql.prepare(q).get(...(params as never[])) ?? null,
-      run: async () => ({ meta: { changes: Number(sql.prepare(q).run(...(params as never[])).changes) } }),
-    };
-    return stmt;
-  };
-  return { prepare } as unknown as D1Database;
-}
+import { fakeD1 } from './fake-d1';
 
 function fakeR2() {
   const store = new Map<string, { body: ArrayBuffer; type?: string; uploaded: Date }>();

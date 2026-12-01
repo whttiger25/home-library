@@ -13,7 +13,13 @@ interface Loc {
 interface Data {
   added: { copy_id: number; title: string; to: Loc }[];
   moved: { copy_id: number; title: string; from: Loc; to: Loc }[];
-  not_seen: { placement_id: number; copy_id: number; title: string; status: string; was: Loc }[];
+  not_seen: {
+    placement_id: number; copy_id: number; title: string; status: string; was: Loc;
+    /** Another copy of this book seen elsewhere since: probably this one, moved. */
+    seen_elsewhere?: { copy_id: number; where: Loc } | null;
+  }[];
+  /** Books this photo added while another copy is recorded on another shelf. */
+  possible_moves?: { copy_id: number; original_copy_id: number; title: string; from: Loc; from_still_recorded: boolean; to: Loc }[];
   unchanged: number;
 }
 
@@ -52,6 +58,28 @@ export function Changes() {
     }
   }
 
+  /** "Yes, it moved": keep the original copy (and its notes), drop the duplicate. */
+  async function merge(keep: number, duplicate: number, key: number) {
+    setError(null);
+    try {
+      await api(`/copies/${keep}/merge`, { method: 'POST', json: { duplicate } });
+      setDone((x) => ({ ...x, [key]: 'Same book: moved here, your notes kept' }));
+      reloadCatalog();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+  /** "No, I have two": marks the newer copy as a second copy. */
+  async function separate(newer: number, key: number) {
+    setError(null);
+    try {
+      await api(`/copies/${newer}/separate`, { method: 'POST' });
+      setDone((x) => ({ ...x, [key]: 'Kept as two copies' }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
   if (!d) return <p className="muted">Loading…</p>;
   const total = d.added.length + d.moved.length + d.not_seen.length + d.unchanged;
 
@@ -81,6 +109,37 @@ export function Changes() {
       </div>
       {total === 0 && <p className="muted">Nothing to compare yet.</p>}
 
+      {(d.possible_moves?.length ?? 0) > 0 && (
+        <section className="card stack">
+          <h2>Moved here?</h2>
+          <p className="muted small">These books are new on these shelves, but the same book is also recorded somewhere else. One book that moved, or really two copies?</p>
+          {d.possible_moves!.map((m) => (
+            <div key={m.copy_id} className="stack change-item">
+              <div>
+                <Link to={`/books/${m.original_copy_id}`}>
+                  <strong>{m.title}</strong>
+                </Link>
+                <div className="small muted">
+                  Also recorded on {where(m.from)}
+                  {m.from_still_recorded ? ' (that shelf hasn’t been rescanned since)' : ''}
+                </div>
+              </div>
+              {done[m.copy_id] ? (
+                <div className="small">✓ {done[m.copy_id]}</div>
+              ) : (
+                <div className="row wrap">
+                  <button className="primary" onClick={() => merge(m.original_copy_id, m.copy_id, m.copy_id)}>
+                    Yes, it moved
+                  </button>
+                  <button onClick={() => separate(m.copy_id, m.copy_id)}>No, I have two</button>
+                </div>
+              )}
+            </div>
+          ))}
+          {error && <p className="error">{error}</p>}
+        </section>
+      )}
+
       {d.not_seen.length > 0 && (
         <section className="card stack">
           <h2>Not seen in this photo</h2>
@@ -95,6 +154,22 @@ export function Changes() {
               </div>
               {done[n.copy_id] ? (
                 <div className="small">✓ {done[n.copy_id]}</div>
+              ) : n.seen_elsewhere && !done[-n.copy_id] ? (
+                <div className="stack">
+                  <div className="small">Seen since on {where(n.seen_elsewhere.where)}. Same book, moved there?</div>
+                  <div className="row wrap">
+                    <button className="primary" onClick={() => merge(n.copy_id, n.seen_elsewhere!.copy_id, n.copy_id)}>
+                      Yes, it moved
+                    </button>
+                    <button
+                      onClick={async () => {
+                        await separate(n.seen_elsewhere!.copy_id, -n.copy_id);
+                      }}
+                    >
+                      No, a different copy
+                    </button>
+                  </div>
+                </div>
               ) : lending === n.copy_id ? (
                 <form
                   className="row"
