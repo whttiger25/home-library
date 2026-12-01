@@ -51,6 +51,7 @@ export interface ModelScore {
 export const CORRECT_SIMILARITY = 0.8;
 
 const cx = (r: Rect) => r.x + r.w / 2;
+const cy = (r: Rect) => r.y + r.h / 2;
 
 /** How much of the narrower box two boxes share, side to side: 0 = apart or just touching, 1 = one inside the other. */
 export function sideOverlap(a: Rect, b: Rect): number {
@@ -58,30 +59,50 @@ export function sideOverlap(a: Rect, b: Rect): number {
   return shared <= 0 ? 0 : shared / Math.min(a.w, b.w);
 }
 
-/** Outlines that mostly cover the same spot as a neighbour's: shared width over half the narrower one. */
+/** The same, top to bottom. */
+export function heightOverlap(a: Rect, b: Rect): number {
+  const shared = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return shared <= 0 ? 0 : shared / Math.min(a.h, b.h);
+}
+
+/** Outlines that mostly cover the same spot: sharing over half the narrower one, in both directions. */
 export const OVERLAP_LIMIT = 0.5;
 
-/** Neighbouring pairs of book outlines on the same shelf that overlap by more than OVERLAP_LIMIT. */
+/**
+ * True when two outlines mostly cover the same spot. Both directions count: books lying flat in a
+ * stack share the same span side to side but sit one above another, so they don't overlap.
+ */
+export function outlinesOverlap(a: Rect, b: Rect): boolean {
+  return sideOverlap(a, b) > OVERLAP_LIMIT && heightOverlap(a, b) > OVERLAP_LIMIT;
+}
+
+/** Pairs of book outlines on the same shelf that mostly cover the same spot (loose or doubled outlines). */
 export function countOverlapping(readings: { shelf: number; bbox: Rect; is_book: boolean }[]): number {
   let n = 0;
   const shelves = new Map<number, Rect[]>();
   for (const r of readings) if (r.is_book) shelves.set(r.shelf, [...(shelves.get(r.shelf) ?? []), r.bbox]);
   for (const boxes of shelves.values()) {
-    boxes.sort((a, b) => cx(a) - cx(b));
-    for (let i = 1; i < boxes.length; i++) if (sideOverlap(boxes[i - 1], boxes[i]) > OVERLAP_LIMIT) n++;
+    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) if (outlinesOverlap(boxes[i], boxes[j])) n++;
   }
   return n;
 }
 
-/** Greedy one-to-one matching of readings to reference spines on the same shelf, nearest center first. */
+/**
+ * Greedy one-to-one matching of readings to reference spines on the same shelf, nearest centre
+ * first. Both directions count, so books lying flat in a stack (same span side to side, one above
+ * another) are matched to the right book in the stack.
+ */
 function align(refs: Reference[], readings: Reading[]): Map<number, number> {
   const pairs: { ri: number; si: number; d: number }[] = [];
   refs.forEach((r, ri) =>
     readings.forEach((s, si) => {
       if (s.shelf !== r.shelf || !s.is_book) return;
-      const d = Math.abs(cx(r.bbox) - cx(s.bbox));
-      const tolerance = Math.max(r.bbox.w, s.bbox.w) * 0.75 + 0.005;
-      if (d <= tolerance) pairs.push({ ri, si, d });
+      const dx = Math.abs(cx(r.bbox) - cx(s.bbox));
+      const dy = Math.abs(cy(r.bbox) - cy(s.bbox));
+      const tolX = Math.max(r.bbox.w, s.bbox.w) * 0.75 + 0.005;
+      const tolY = Math.max(r.bbox.h, s.bbox.h) * 0.75 + 0.005;
+      // Distance measured in "outline sizes", so a tall spine and a flat book weigh alike.
+      if (dx <= tolX && dy <= tolY) pairs.push({ ri, si, d: Math.hypot(dx / tolX, dy / tolY) });
     }),
   );
   pairs.sort((a, b) => a.d - b.d);

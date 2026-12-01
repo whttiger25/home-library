@@ -1,7 +1,7 @@
 // Review queue and the fallbacks (cover photo, barcode, ISBN) used by review and manual add.
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { OVERLAP_LIMIT, sideOverlap } from '../../shared/compare';
+import { outlinesOverlap } from '../../shared/compare';
 import type { Rect } from '../../shared/geometry';
 import { cleanIsbn } from '../../shared/text';
 import type { Candidate } from '../../shared/types';
@@ -68,7 +68,7 @@ review.get('/review', async (c) => {
     if (!box) return [];
     return neighbours
       .filter((n) => n.photo_id === r.photo_id && n.shelf_id === r.shelf_id && n.id !== r.placement_id)
-      .filter((n) => sideOverlap(box, JSON.parse(n.bbox) as Rect) > OVERLAP_LIMIT)
+      .filter((n) => outlinesOverlap(box, JSON.parse(n.bbox) as Rect))
       .map((n) => n.title);
   };
   return c.json({
