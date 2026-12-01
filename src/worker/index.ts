@@ -3,7 +3,7 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { ZodError } from 'zod';
 import { SESSION_COOKIE, SESSION_DAYS, checkImageSignature, checkSessionToken, makeSessionToken, passwordMatches, viewerMayRequest, type Role } from './auth';
 import { SPINE_PROMPT_SETTING, TASKS, isModelId, isSpinePromptId, settingKeyForTask } from '../shared/models';
-import { AiNotConfiguredError, BudgetExceededError, ClaudeOutputError, getBudget, getTaskModels } from './claude';
+import { AiNotConfiguredError, BudgetExceededError, ClaudeOutputError, getBudget, getTaskModels, resetBudget } from './claude';
 import { all, first, getSetting, run, setSetting } from './db';
 import type { Env, Job } from './env';
 import { backupStatus, startBackup } from './backup';
@@ -108,6 +108,12 @@ app.get('/me', async (c) => {
 });
 
 /** Back up the catalog now (same as the weekly job), rather than waiting for Sunday. */
+/** "Reset spending": the monthly cap counts from $0 again from now (spending so far stays on record). */
+app.post('/budget/reset', async (c) => {
+  await resetBudget(c.env);
+  return c.json({ budget: await getBudget(c.env) });
+});
+
 app.post('/backup', async (c) => {
   // Each table is saved by its own background job; the app watches for the new backup time.
   const stamp = await startBackup(c.env);

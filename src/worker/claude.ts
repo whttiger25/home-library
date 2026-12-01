@@ -5,7 +5,7 @@ import type { z } from 'zod';
 import { costUsd } from '../shared/cost';
 import { TASKS, isModelId, settingKeyForTask, supportsServerFallback, type ModelId, type TaskId } from '../shared/models';
 import { signedImageUrl } from './auth';
-import { all, getSetting, run } from './db';
+import { all, getSetting, run, setSetting } from './db';
 import type { Env } from './env';
 
 export class AiNotConfiguredError extends Error {
@@ -16,29 +16,52 @@ export class AiNotConfiguredError extends Error {
 
 export class BudgetExceededError extends Error {
   constructor(spent: number, cap: number) {
-    super(`Monthly AI budget reached ($${spent.toFixed(2)} of $${cap.toFixed(2)}). Raise the cap in Settings to continue scanning.`);
+    super(`Monthly AI budget reached ($${spent.toFixed(2)} of $${cap.toFixed(2)}). Reset spending or raise the cap in Settings to continue.`);
   }
 }
 
 export class ClaudeOutputError extends Error {}
 
 export interface Budget {
+  /** Counted against the cap: this month, or since a reset this month. */
   spent: number;
   alert: number;
   cap: number;
   calls: number;
+  /** Everything this month, reset or not (what the Anthropic bill shows). */
+  month_spent: number;
+  /** When spending was last reset, if that was this month. */
+  reset_at: string | null;
 }
 
 export async function getBudget(env: Env): Promise<Budget> {
   const monthStart = new Date().toISOString().slice(0, 7) + '-01 00:00:00';
-  const [row] = await all<{ spent: number | null; calls: number }>(
+  // "Reset spending" starts the count again from that moment; a new month starts it anyway.
+  const resetSetting = await getSetting(env.DB, BUDGET_RESET_SETTING);
+  const resetAt = resetSetting && resetSetting > monthStart ? resetSetting : null;
+  const from = resetAt ?? monthStart;
+  // After a reset, only calls logged strictly after it count (one logged in the same second
+  // belongs to work done before the reset).
+  const after = resetAt ? '>' : '>=';
+  const [row] = await all<{ month: number | null; since: number | null; calls: number | null }>(
     env.DB,
-    'SELECT SUM(cost_usd) AS spent, COUNT(*) AS calls FROM ai_usage WHERE at >= ?',
+    `SELECT SUM(cost_usd) AS month, SUM(CASE WHEN at ${after} ? THEN cost_usd ELSE 0 END) AS since, SUM(at ${after} ?) AS calls FROM ai_usage WHERE at >= ?`,
+    from,
+    from,
     monthStart,
   );
   const alert = Number((await getSetting(env.DB, 'monthly_alert_usd')) ?? env.MONTHLY_ALERT_USD ?? 5);
   const cap = Number((await getSetting(env.DB, 'monthly_cap_usd')) ?? env.MONTHLY_CAP_USD ?? 10);
-  return { spent: row?.spent ?? 0, calls: row?.calls ?? 0, alert, cap };
+  return { spent: row?.since ?? 0, calls: row?.calls ?? 0, alert, cap, month_spent: row?.month ?? 0, reset_at: resetAt };
+}
+
+/** Settings key: when AI spending was last reset (same format as ai_usage.at). */
+export const BUDGET_RESET_SETTING = 'budget_reset_at';
+
+/** "Reset spending": the cap counts from $0 again from now. Spending so far stays on record. */
+export async function resetBudget(env: Env): Promise<void> {
+  const now = new Date().toISOString().replace('T', ' ').slice(0, 19); // like ai_usage.at: 2026-12-01 22:47:43
+  await setSetting(env.DB, BUDGET_RESET_SETTING, now);
 }
 
 /** The model configured for each task: Settings overrides, else the defaults in shared/models.ts. */

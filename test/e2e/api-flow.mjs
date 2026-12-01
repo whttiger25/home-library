@@ -162,6 +162,11 @@ check(cmp.rows.some((r) => r.answer === 'Matilda' && r.byModel['claude-haiku-5-5
 check((await call('/books')).books.length === catalogBefore, 'catalog unchanged by the comparison');
 check((await call(`/photos/${a.id}/comparisons`)).comparisons.length === 1, 'comparison listed for the photo');
 check((await call('/usage')).byPurpose.some((r) => r.purpose === 'compare'), 'comparison costs logged separately');
+{
+  const before = (await call('/me')).budget;
+  const { budget } = await call('/budget/reset', { method: 'POST' });
+  check(before.spent > 0 && budget.spent === 0 && budget.month_spent >= before.spent && budget.reset_at, `Reset spending: cap count $${before.spent.toFixed(3)} -> $0, month total kept ($${budget.month_spent.toFixed(3)})`);
+}
 
 console.log('tighter outlines');
 const { id: tightId } = await call(`/photos/${a.id}/compare`, { method: 'POST', json: { models: ['claude-opus-5-5', 'claude-opus-5-5+tight'] } });
@@ -501,6 +506,7 @@ const refused = [
   ['PUT', '/settings', { monthly_cap_usd: 500 }],
   ['POST', '/reorganize/propose', {}],
   ['POST', '/review/relookup', {}],
+  ['POST', '/budget/reset', {}],
   ['POST', '/covers/copy', {}],
   ['POST', '/lookup/isbn', { isbn: '9780140328721' }],
   ['GET', '/lookup/search?title=Matilda', null],

@@ -297,14 +297,14 @@ function Progress() {
               </div>
             </div>
             {interrupted && <button onClick={() => resumeScan(p.id, `${p.room} › ${p.bookcase}`)}>Resume</button>}
-            {p.status === 'failed' && (
+            {(p.status === 'failed' || (p.status === 'ready' && p.error)) && (
               <button
                 onClick={async () => {
                   const r = await api<{ next: string }>(`/photos/${p.id}/retry`, { method: 'POST' });
                   if (r.next === 'layout') resumeScan(p.id, `${p.room} › ${p.bookcase}`);
                 }}
               >
-                Retry
+                {p.status === 'failed' ? 'Retry' : 'Read the rest'}
               </button>
             )}
             {(interrupted || p.status === 'failed') && (

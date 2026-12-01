@@ -20,7 +20,7 @@ export interface Me {
   role: 'full' | 'viewer';
   ai_configured: boolean;
   models: Record<TaskId, ModelId>;
-  budget: { spent: number; alert: number; cap: number };
+  budget: { spent: number; alert: number; cap: number; month_spent?: number; reset_at?: string | null };
   backup?: { last_at: string | null; key: string | null; stale: boolean };
   spine_prompt?: 'standard' | 'tight';
   review_waiting?: number;
@@ -64,7 +64,8 @@ export function App() {
         )}
         {me.ai_configured && overAlert && (
           <div className={`banner ${me.budget.spent >= me.budget.cap ? 'error' : 'warn'}`}>
-            AI spend this month: ${me.budget.spent.toFixed(2)} of ${me.budget.cap.toFixed(2)} cap.
+            AI spend {me.budget.reset_at ? 'since your reset' : 'this month'}: ${me.budget.spent.toFixed(2)} of ${me.budget.cap.toFixed(2)} cap.
+            {me.budget.spent >= me.budget.cap && !readOnly ? ' Scanning is paused: Settings › AI spending to reset or raise the cap.' : ''}
           </div>
         )}
         {!readOnly && me.backup?.stale && (

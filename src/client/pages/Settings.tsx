@@ -5,7 +5,7 @@ import type { Me } from '../App';
 import { api } from '../api';
 
 interface Usage {
-  budget: { spent: number; alert: number; cap: number; calls: number };
+  budget: { spent: number; alert: number; cap: number; calls: number; month_spent: number; reset_at: string | null };
   byPurpose: { purpose: string; model: string; calls: number; input_tokens: number; output_tokens: number; cost_usd: number }[];
   allTimeUsd: number;
   counts: { books: number; photos: number; review: number };
@@ -24,6 +24,7 @@ const PURPOSE: Record<string, string> = {
 
 export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
   const [u, setU] = useState<Usage | null>(null);
+  const [resetting, setResetting] = useState(false);
   const [alert, setAlert] = useState('');
   const [cap, setCap] = useState('');
   const [saved, setSaved] = useState(false);
@@ -52,8 +53,38 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
               <div style={{ width: `${Math.min(100, (u.budget.spent / Math.max(u.budget.cap, 0.01)) * 100)}%` }} />
             </div>
             <p>
-              <strong>${u.budget.spent.toFixed(2)}</strong> of ${u.budget.cap.toFixed(2)} cap · {u.budget.calls} calls · ${u.allTimeUsd.toFixed(2)} all time
+              <strong>${u.budget.spent.toFixed(2)}</strong> of ${u.budget.cap.toFixed(2)} cap
+              {u.budget.reset_at ? ` since you reset it (${new Date(u.budget.reset_at.replace(' ', 'T') + 'Z').toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })})` : ''} ·{' '}
+              {u.budget.calls} calls
             </p>
+            <p className="muted small">
+              ${u.budget.month_spent.toFixed(2)} this month in total · ${u.allTimeUsd.toFixed(2)} all time. The list below is the whole month.
+            </p>
+            <div className="row wrap">
+              <button
+                disabled={u.budget.spent <= 0 || resetting}
+                onClick={async () => {
+                  if (
+                    !confirm(
+                      `Reset AI spending to $0?\n\nThe app will let you spend up to your cap ($${u.budget.cap.toFixed(2)}) again from now. ` +
+                        `This month's $${u.budget.month_spent.toFixed(2)} still counts on your Anthropic bill; the reset only lets the app continue.`,
+                    )
+                  )
+                    return;
+                  setResetting(true);
+                  try {
+                    await api('/budget/reset', { method: 'POST' });
+                    load();
+                    onChange();
+                  } finally {
+                    setResetting(false);
+                  }
+                }}
+              >
+                {resetting ? 'Resetting…' : 'Reset spending'}
+              </button>
+              <span className="muted small">Starts the cap’s count from $0 again. It also starts over each month.</span>
+            </div>
             <table>
               <tbody>
                 {u.byPurpose.map((p) => (
@@ -90,7 +121,11 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
           </label>
           <button>{saved ? 'Saved' : 'Save'}</button>
         </form>
-        <p className="muted small">At the cap, new scans stop until next month or until you raise it. Browsing and search keep working.</p>
+        <p className="muted small">
+          At the cap, AI work (reading spines, Ask, plans) stops until next month, until you reset spending, or until you raise the cap. A scan
+          already under way finishes the sections it has started; the rest wait, and Scan › Read the rest picks them up. Browsing and search
+          keep working.
+        </p>
       </section>
 
       <PastComparisons />
