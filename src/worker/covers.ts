@@ -64,14 +64,49 @@ export function googleVariants(url: string): string[] {
   return [variant((p) => p.set('fife', 'w600-h900')), variant((p) => p.set('zoom', '0')), u.toString()];
 }
 
+/** Covers are only ever fetched from the book databases (Open Library's images live on archive.org). */
+export function isCoverHost(url: string): boolean {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'https:') return false;
+    const h = u.hostname;
+    return (
+      h === 'covers.openlibrary.org' ||
+      h === 'archive.org' ||
+      h.endsWith('.archive.org') ||
+      h === 'books.google.com' ||
+      h === 'books.googleusercontent.com' ||
+      h.endsWith('.googleusercontent.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** No cover is anywhere near this big; anything larger isn't a cover (and would waste the Worker's memory). */
+const MAX_BYTES = 5_000_000;
+
 async function fetchImage(url: string): Promise<Fetched> {
   try {
-    const r = await fetch(url, { headers: UA, redirect: 'follow', signal: AbortSignal.timeout(10000) });
+    // Follow redirects by hand, and only to the book databases' own hosts.
+    let r: Response | null = null;
+    let at = url;
+    for (let hop = 0; hop < 4; hop++) {
+      if (!isCoverHost(at)) return 'missing';
+      r = await fetch(at, { headers: UA, redirect: 'manual', signal: AbortSignal.timeout(10000) });
+      const next = r.status >= 300 && r.status < 400 ? r.headers.get('Location') : null;
+      if (!next) break;
+      at = new URL(next, at).toString();
+      r = null;
+    }
+    if (!r) return 'unreachable'; // too many redirects
     if (r.status === 404 || r.status === 410) return 'missing';
     if (!r.ok) return 'unreachable';
     const type = r.headers.get('Content-Type') ?? '';
     if (!type.startsWith('image/')) return 'missing';
+    if (Number(r.headers.get('Content-Length') ?? 0) > MAX_BYTES) return 'missing';
     const body = await r.arrayBuffer();
+    if (body.byteLength > MAX_BYTES) return 'missing';
     return body.byteLength < MIN_BYTES ? 'missing' : { body, type, width: jpegWidth(body) };
   } catch {
     return 'unreachable';

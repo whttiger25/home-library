@@ -138,3 +138,129 @@ describe('books left unclassified', () => {
     expect(sent.map((m) => m.workIds?.length)).toEqual([20, 20, 4]);
   });
 });
+
+describe('two match jobs picking the same copy at the same moment', () => {
+  it('the later sighting takes a copy of its own, so neither physical copy is lost', async () => {
+    // Copy 50 of Owl Moon is on no shelf right now (it went missing), so both jobs pick it.
+    await exec('INSERT INTO copies (id, work_id) VALUES (50, 1)');
+    await exec("INSERT INTO shelves (id, bookcase_id, idx) VALUES (9, 1, 9)");
+    await exec("INSERT INTO placements (id, shelf_id, photo_id, part, bbox, match_state, copy_id, current) VALUES (5, 9, NULL, 'whole', NULL, 'matched', 50, 0)");
+    await sighting(10, 23, 0.1, 0.02, 'pending');
+    await sighting(11, 24, 0.7, 0.02, 'pending');
+    // Job A links sighting 10 to copy 50 just before job B saves sighting 11.
+    const racing = {
+      prepare(q: string) {
+        const stmt = db.prepare(q);
+        if (!q.includes("SET copy_id = ?, match_state = 'matched'")) return stmt;
+        return {
+          bind: (...p: unknown[]) => {
+            const bound = stmt.bind(...p);
+            return {
+              ...bound,
+              run: async () => {
+                await exec("UPDATE placements SET copy_id = 50, match_state = 'matched' WHERE id = 10");
+                return bound.run();
+              },
+            };
+          },
+        };
+      },
+    } as unknown as D1Database;
+    const b = await linkPlacement(racing, 11, 1);
+    expect(b).not.toBe(50);
+    expect(await one('SELECT copy_id FROM placements WHERE id = 10')).toEqual({ copy_id: 50 });
+    expect(await one('SELECT copy_id FROM placements WHERE id = 11')).toEqual({ copy_id: b });
+  });
+});
+
+describe('the review queue', () => {
+  it('a sighting dropped as a duplicate, or replaced, never reappears in review', async () => {
+    await sighting(1, 23, 0.1, 0.02, 'duplicate');
+    await exec('UPDATE placements SET current = 0 WHERE id = 1');
+    await failJob(env, { type: 'match', placementIds: [1] }, 'lookup failed');
+    expect(await one('SELECT match_state FROM placements WHERE id = 1')).toEqual({ match_state: 'duplicate' });
+    expect(await one('SELECT COUNT(*) AS n FROM review_items')).toEqual({ n: 0 });
+    // A sighting still waiting does go to review.
+    await sighting(2, 23, 0.3, 0.02, 'pending');
+    await failJob(env, { type: 'match', placementIds: [2] }, 'lookup failed');
+    expect(await one('SELECT COUNT(*) AS n FROM review_items WHERE placement_id = 2')).toEqual({ n: 1 });
+  });
+});
+
+describe('Check for duplicates with two catalogued copies', () => {
+  const owlMoonLoose = { x: 0.6263, y: 0.2, w: 0.035, h: 0.5 };
+  const owlMoonTight = { x: 0.6407, y: 0.2, w: 0.0193, h: 0.5 };
+  const seen = (id: number, crop: number, bbox: object, copy: number) =>
+    exec("INSERT INTO placements (id, shelf_id, photo_id, crop_id, part, bbox, read_title, match_state, copy_id, current, seen_at) VALUES (?, 5, 7, ?, 'whole', ?, 'Owl Moon', 'matched', ?, 1, datetime('now'))", id, crop, JSON.stringify(bbox), copy);
+
+  it('keeps the older copy, with its earlier sightings, rather than leaving it on no shelf', async () => {
+    await exec('INSERT INTO copies (id, work_id) VALUES (30, 1), (31, 1)');
+    await exec("INSERT INTO shelves (id, bookcase_id, idx) VALUES (9, 1, 9)");
+    await exec("INSERT INTO placements (id, shelf_id, part, match_state, copy_id, current) VALUES (99, 9, 'whole', 'matched', 30, 0)"); // copy 30's history
+    await seen(360, 23, owlMoonLoose, 30); // the older copy has the looser outline
+    await seen(361, 24, owlMoonTight, 31);
+    const { dedupeSections } = await import('../src/worker/pipeline');
+    expect(await dedupeSections(env, 7, 5, 5, true)).toBe(1);
+    expect(await all(db, 'SELECT id FROM copies')).toEqual([{ id: 30 }]);
+    expect(await one('SELECT copy_id, current FROM placements WHERE id = 361')).toEqual({ copy_id: 30, current: 1 }); // tight outline, older copy
+    expect(await one('SELECT copy_id FROM placements WHERE id = 99')).toEqual({ copy_id: 30 });
+  });
+
+  it('a copy with tags or an owner counts as having details: it is the one kept', async () => {
+    await exec("INSERT INTO copies (id, work_id, tags) VALUES (30, 1, '[]'), (31, 1, '[\"signed\"]')");
+    await seen(360, 23, owlMoonLoose, 30);
+    await seen(361, 24, owlMoonTight, 31);
+    const { dedupeSections } = await import('../src/worker/pipeline');
+    expect(await dedupeSections(env, 7, 5, 5, true)).toBe(1);
+    expect(await all(db, 'SELECT id, tags FROM copies')).toEqual([{ id: 31, tags: '["signed"]' }]);
+  });
+});
+
+describe('backups', () => {
+  const store = new Map<string, { body: string; uploaded: Date }>();
+  let jobs: { stamp: string; table: string }[];
+  beforeEach(() => {
+    store.clear();
+    jobs = [];
+    env = {
+      DB: db,
+      JOBS: { sendBatch: async (ms: { body: { stamp: string; table: string } }[]) => void jobs.push(...ms.map((m) => m.body)) },
+      PHOTOS: {
+        put: async (k: string, body: string) => void store.set(k, { body, uploaded: new Date() }),
+        list: async ({ prefix }: { prefix: string }) => ({ objects: [...store.keys()].filter((k) => k.startsWith(prefix)).sort().map((key) => ({ key })), truncated: false }),
+        delete: async (keys: string[]) => keys.forEach((k) => store.delete(k)),
+      },
+    } as unknown as Env;
+  });
+
+  it('saves each table in its own job, and counts the run only once every table is saved', async () => {
+    const { startBackup, backupTable, backupStatus, BACKUP_TABLES } = await import('../src/worker/backup');
+    const stamp = await startBackup(env);
+    expect(jobs.length).toBe(BACKUP_TABLES.length);
+    for (const j of jobs.slice(0, -1)) await backupTable(env, j.stamp, j.table);
+    expect((await backupStatus(env)).last_at).toBe(null); // not finished: still no backup
+    expect(store.has(`backups/${stamp}/manifest.json`)).toBe(false);
+    await backupTable(env, jobs.at(-1)!.stamp, jobs.at(-1)!.table);
+    expect((await backupStatus(env)).last_at).not.toBe(null);
+    expect(JSON.parse(store.get(`backups/${stamp}/works.json`)!.body)).toEqual([{ id: 1, title: 'Owl Moon', authors: '["Jane Yolen"]', norm_key: 'owl moon|yolen' }].map((w) => expect.objectContaining(w)));
+    await expect(backupTable(env, stamp, 'secrets; DROP TABLE works')).rejects.toThrow(/bad backup job/);
+  });
+
+  it('keeps the newest 8 complete runs (and older single-file backups count), never deleting a run in progress', async () => {
+    const { backupTable, BACKUP_TABLES } = await import('../src/worker/backup');
+    store.set('backups/2026-11-01.json', { body: '{}', uploaded: new Date() }); // the old single-file kind
+    for (let d = 2; d <= 9; d++) {
+      const s = `2026-11-0${d}T09-17-00-000Z`;
+      for (const t of [...BACKUP_TABLES, 'manifest']) store.set(`backups/${s}/${t}.json`, { body: '[]', uploaded: new Date() });
+    }
+    store.set('backups/2026-11-30T09-17-00-000Z/rooms.json', { body: '[]', uploaded: new Date() }); // an unfinished run
+    const stamp = '2026-12-06T09-17-00-000Z';
+    for (const t of BACKUP_TABLES) await backupTable(env, stamp, t);
+    const runs = [...new Set([...store.keys()].map((k) => k.split('/').slice(0, 2).join('/')))].sort();
+    expect(runs).toEqual([
+      ...[3, 4, 5, 6, 7, 8, 9].map((d) => `backups/2026-11-0${d}T09-17-00-000Z`),
+      'backups/2026-11-30T09-17-00-000Z', // in progress (or abandoned): left alone
+      `backups/${stamp}`,
+    ]);
+  });
+});

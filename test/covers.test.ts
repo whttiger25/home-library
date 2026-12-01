@@ -1,7 +1,7 @@
 // Cover copies, tested against a real SQLite database (Node's built-in one, with the app's
 // migrations) and fake R2 / queue / book-database servers.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { COVER_COLS, copyCovers, hasCover, coverSizes, coverStatus, coverUpkeep, findMissingCover, googleVariants, jpegWidth, markBlank, removePhotoCover, searchCovers, setPhotoCover, usePhotoCover } from '../src/worker/covers';
+import { COVER_COLS, copyCovers, hasCover, isCoverHost, coverSizes, coverStatus, coverUpkeep, findMissingCover, googleVariants, jpegWidth, markBlank, removePhotoCover, searchCovers, setPhotoCover, usePhotoCover } from '../src/worker/covers';
 import type { Env } from '../src/worker/env';
 import { fakeD1 } from './fake-d1';
 
@@ -362,5 +362,40 @@ describe('does a book have a cover? (decides the review prompt)', () => {
     expect(await hasCover(env.DB, db)).toBe(true);
     await markBlank(env, db);
     expect(await hasCover(env.DB, db)).toBe(false);
+  });
+});
+
+describe('cover copying stays on the book databases', () => {
+  it('only those hosts count', () => {
+    expect(isCoverHost('https://covers.openlibrary.org/b/id/1-M.jpg')).toBe(true);
+    expect(isCoverHost('https://ia800100.us.archive.org/view_archive.php?x')).toBe(true);
+    expect(isCoverHost('https://books.google.com/books/content?id=x')).toBe(true);
+    expect(isCoverHost('https://books.google.com.evil.example/x')).toBe(false);
+    expect(isCoverHost('http://covers.openlibrary.org/b/id/1-M.jpg')).toBe(false); // not https
+    expect(isCoverHost('https://example.com/cover.jpg')).toBe(false);
+  });
+
+  it('follows Open Library’s redirect to archive.org, but not one anywhere else', async () => {
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      fetched.push(url);
+      expect(init?.redirect).toBe('manual');
+      if (url.includes('/b/id/700-')) return new Response(null, { status: 302, headers: { Location: 'https://ia600.us.archive.org/c/700.jpg' } });
+      if (url.includes('/b/id/701-')) return new Response(null, { status: 302, headers: { Location: 'https://tracker.example.com/c.jpg' } });
+      if (url.includes('archive.org')) return jpeg(20000);
+      return new Response('nope', { status: 500 });
+    });
+    const good = await addWork('Redirected', 'https://covers.openlibrary.org/b/id/700-M.jpg');
+    const bad = await addWork('Elsewhere', 'https://covers.openlibrary.org/b/id/701-M.jpg');
+    await copyCovers(env);
+    expect((await work(good))!.cover_key).toMatch(/^covers\//);
+    expect((await work(bad))!.cover_key).toBe('none');
+    expect(fetched.some((u) => u.includes('example.com'))).toBe(false);
+  });
+
+  it('refuses anything far too big to be a cover', async () => {
+    vi.stubGlobal('fetch', async () => new Response(new Uint8Array(10), { headers: { 'Content-Type': 'image/jpeg', 'Content-Length': '80000000' } }));
+    const id = await addWork('Huge', 'https://covers.openlibrary.org/b/id/702-M.jpg');
+    await copyCovers(env);
+    expect((await work(id))!.cover_key).toBe('none');
   });
 });

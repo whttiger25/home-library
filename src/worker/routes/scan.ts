@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { normalizeShelves, planCrops } from '../../shared/geometry';
 import { isPart, type Part } from '../../shared/overlap';
 import type { PhotoProgress } from '../../shared/types';
-import { recomputePositions } from '../books';
+import { hasPersonal, recomputePositions } from '../books';
 import { callClaude, imageBlock } from '../claude';
 import { all, ensureShelves, first, inIds, insertId, jsonIds, parseJson, run } from '../db';
 import type { Env } from '../env';
@@ -285,7 +285,7 @@ scan.delete('/photos/:id', async (c) => {
     await run(
       db,
       `DELETE FROM copies WHERE id = ? AND NOT EXISTS (SELECT 1 FROM placements WHERE copy_id = copies.id)
-         AND notes IS NULL AND rating IS NULL AND read_status IS NULL AND loaned_to IS NULL`,
+         AND NOT ${hasPersonal('copies')}`,
       copy_id,
     );
   }

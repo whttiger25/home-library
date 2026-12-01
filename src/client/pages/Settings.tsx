@@ -378,7 +378,15 @@ function BackupStatus({ me, onChange }: { me: Me; onChange: () => void }) {
           setBusy(true);
           setError(null);
           try {
+            const before = me.backup?.last_at ?? null;
             await api('/backup', { method: 'POST' });
+            // Each table is saved by its own background job: wait for the run to finish.
+            for (let i = 0; i < 20; i++) {
+              await new Promise((r) => setTimeout(r, 2000));
+              const now = (await api<Me>('/me')).backup?.last_at ?? null;
+              if (now !== before) break;
+              if (i === 19) setError('The backup is taking longer than usual; it will show here once done.');
+            }
             onChange();
           } catch (e) {
             setError(e instanceof Error ? e.message : String(e));

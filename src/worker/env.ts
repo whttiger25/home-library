@@ -27,4 +27,5 @@ export type Job =
   | { type: 'compare_crop'; runId: number; baseUrl: string }
   | { type: 'relookup'; reviewIds: number[] }
   | { type: 'covers' }
-  | { type: 'cover_search' };
+  | { type: 'cover_search' }
+  | { type: 'backup_table'; stamp: string; table: string };

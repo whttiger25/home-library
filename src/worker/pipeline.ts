@@ -2,7 +2,8 @@
 import { cropBoxToPhoto, ownsBox } from '../shared/geometry';
 import { alignHalves, otherHalf, sectionDuplicates, type Part } from '../shared/overlap';
 import type { Candidate } from '../shared/types';
-import { findOrCreateWork, linkPlacement, recomputePositions } from './books';
+import { findOrCreateWork, hasPersonal, linkPlacement, recomputePositions } from './books';
+import { backupTable } from './backup';
 import { copyCovers, kickCovers, searchCovers } from './covers';
 import { AiNotConfiguredError, BudgetExceededError, callClaude, callClaudeDetailed, imageBlock } from './claude';
 import type { Reading } from '../shared/compare';
@@ -37,6 +38,8 @@ export async function handleJob(env: Env, job: Job): Promise<void> {
     case 'cover_search':
       await searchCovers(env);
       return;
+    case 'backup_table':
+      return backupTable(env, job.stamp, job.table);
   }
 }
 
@@ -113,6 +116,9 @@ export async function failJob(env: Env, job: Job, error: string): Promise<void> 
     for (const id of job.placementIds) {
       await sendToReview(env, id, `Lookup failed: ${error}`, []);
     }
+  } else if (job.type === 'backup_table') {
+    // The run never completes, so the last backup time doesn't move and the app's 8-day warning shows.
+    console.error(`backup ${job.stamp}: saving ${job.table} failed for good: ${error}`);
   } else if (job.type === 'compare_crop') {
     await run(env.DB, "UPDATE comparison_runs SET status = 'failed', error = ? WHERE id = ?", error, job.runId);
     const r = await first<{ comparison_id: number }>(env.DB, 'SELECT comparison_id FROM comparison_runs WHERE id = ?', job.runId);
@@ -293,7 +299,7 @@ export async function dedupeHalves(
     all<Row>(
       env.DB,
       `SELECT p.id, p.bbox, p.match_state, p.copy_id, COALESCE(w.title, p.read_title) AS title,
-              (c.notes IS NOT NULL OR c.rating IS NOT NULL OR c.read_status IS NOT NULL OR c.loaned_to IS NOT NULL OR c.owner IS NOT NULL) AS personal
+              COALESCE(${hasPersonal('c')}, 0) AS personal
          FROM placements p LEFT JOIN copies c ON c.id = p.copy_id LEFT JOIN works w ON w.id = c.work_id
         WHERE p.photo_id = ? AND p.shelf_id = ? AND p.current = 1 AND p.bbox IS NOT NULL AND p.match_state NOT IN ('not_book', 'duplicate')`,
       pid,
@@ -355,10 +361,20 @@ async function dropDuplicate(env: Env, a: Sighting, b: Sighting, merge: boolean,
         `UPDATE review_items SET state = 'resolved', resolution = 'matched via ${where}', resolved_at = datetime('now') WHERE placement_id = ? AND state != 'resolved'`,
         keep.id,
       );
+    } else if (keep.copy_id) {
+      // Two copies of one book: keep one, with the other's history (its earlier sightings), so no
+      // copy is left behind with no shelf. The survivor is the one with personal details, else the
+      // older copy, whose history is the book's.
+      const survivor = keep.personal ? keep.copy_id : drop.personal ? drop.copy_id : Math.min(keep.copy_id, drop.copy_id);
+      const other = survivor === keep.copy_id ? drop.copy_id : keep.copy_id;
+      await env.DB.batch([
+        env.DB.prepare('UPDATE placements SET copy_id = ? WHERE copy_id = ?').bind(survivor, other),
+        env.DB.prepare(`DELETE FROM copies WHERE id = ? AND NOT ${hasPersonal('copies')}`).bind(other),
+      ]);
     } else {
       await run(
         env.DB,
-        `DELETE FROM copies WHERE id = ? AND notes IS NULL AND rating IS NULL AND read_status IS NULL AND loaned_to IS NULL AND owner IS NULL
+        `DELETE FROM copies WHERE id = ? AND NOT ${hasPersonal('copies')}
            AND NOT EXISTS (SELECT 1 FROM placements x WHERE x.copy_id = copies.id AND x.match_state != 'duplicate')`,
         drop.copy_id,
       );
@@ -384,7 +400,7 @@ export async function dedupeSections(env: Env, photoId: number, shelfIdx: number
   const rows = await all<Sighting & { crop_id: number | null }>(
     env.DB,
     `SELECT p.id, p.bbox, p.match_state, p.copy_id, p.crop_id, COALESCE(w.title, p.read_title) AS title,
-            (c.notes IS NOT NULL OR c.rating IS NOT NULL OR c.read_status IS NOT NULL OR c.loaned_to IS NOT NULL OR c.owner IS NOT NULL) AS personal
+            COALESCE(${hasPersonal('c')}, 0) AS personal
        FROM placements p LEFT JOIN copies c ON c.id = p.copy_id LEFT JOIN works w ON w.id = c.work_id
       WHERE p.photo_id = ? AND p.shelf_id = ? AND p.current = 1 AND p.bbox IS NOT NULL AND p.match_state NOT IN ('not_book', 'duplicate')`,
     photoId,
@@ -402,9 +418,16 @@ export async function dedupeSections(env: Env, photoId: number, shelfIdx: number
 // ---------------------------------------------------------------- match
 
 async function sendToReview(env: Env, placementId: number, reason: string, candidates: Candidate[]): Promise<void> {
-  const p = await first<{ photo_id: number | null; match_state: string }>(env.DB, 'SELECT photo_id, match_state FROM placements WHERE id = ?', placementId);
-  if (!p || p.match_state === 'matched') return;
-  await run(env.DB, "UPDATE placements SET match_state = 'review' WHERE id = ?", placementId);
+  const p = await first<{ photo_id: number | null; match_state: string; current: number }>(
+    env.DB,
+    'SELECT photo_id, match_state, current FROM placements WHERE id = ?',
+    placementId,
+  );
+  // Only a sighting still waiting: one already matched, dropped as a duplicate, marked not a book,
+  // or replaced by a newer photo must not reappear in the review queue.
+  if (!p || p.match_state !== 'pending' || !p.current) return;
+  const claimed = await run(env.DB, "UPDATE placements SET match_state = 'review' WHERE id = ? AND match_state = 'pending' AND current = 1", placementId);
+  if (!claimed.meta.changes) return;
   const open = await first(env.DB, "SELECT id FROM review_items WHERE placement_id = ? AND state != 'resolved'", placementId);
   if (!open) {
     await run(

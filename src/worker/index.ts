@@ -6,6 +6,7 @@ import { SPINE_PROMPT_SETTING, TASKS, isModelId, isSpinePromptId, settingKeyForT
 import { AiNotConfiguredError, BudgetExceededError, ClaudeOutputError, getBudget, getTaskModels } from './claude';
 import { all, first, getSetting, run, setSetting } from './db';
 import type { Env, Job } from './env';
+import { backupStatus, startBackup } from './backup';
 import { coverStatus, coverUpkeep, kickCovers, markBlank, researchMissingCovers } from './covers';
 import { setGoogleBooksKey } from './metadata';
 import { classifyUnclassified, failJob, handleJob, isPermanent } from './pipeline';
@@ -108,8 +109,9 @@ app.get('/me', async (c) => {
 
 /** Back up the catalog now (same as the weekly job), rather than waiting for Sunday. */
 app.post('/backup', async (c) => {
-  await backup(c.env);
-  return c.json(await backupStatus(c.env));
+  // Each table is saved by its own background job; the app watches for the new backup time.
+  const stamp = await startBackup(c.env);
+  return c.json({ started: stamp, ...(await backupStatus(c.env)) });
 });
 
 /** Photos, crops and covers for the app (session-protected). */
@@ -198,38 +200,6 @@ app.route('/', compare);
 app.route('/', find);
 app.route('/', organize);
 
-// ---------- weekly backup (Cron Trigger) ----------
-
-const BACKUP_TABLES = ['rooms', 'bookcases', 'shelves', 'photos', 'photo_crops', 'works', 'copies', 'placements', 'review_items', 'settings', 'ai_usage', 'comparisons', 'comparison_runs', 'plans'];
-const BACKUPS_KEPT = 8;
-
-export async function backup(env: Env): Promise<string> {
-  const data: Record<string, unknown[]> = {};
-  for (const t of BACKUP_TABLES) data[t] = await all(env.DB, `SELECT * FROM ${t}`);
-  const key = `backups/${new Date().toISOString().slice(0, 10)}.json`;
-  await env.PHOTOS.put(key, JSON.stringify({ version: 1, created_at: new Date().toISOString(), data }), {
-    httpMetadata: { contentType: 'application/json' },
-  });
-  const listed = await env.PHOTOS.list({ prefix: 'backups/' });
-  const old = listed.objects.map((o) => o.key).sort().slice(0, -BACKUPS_KEPT);
-  if (old.length) await env.PHOTOS.delete(old);
-  // Recorded so the app can warn when backups stop (e.g. the weekly schedule was dropped).
-  await setSetting(env.DB, 'last_backup_at', new Date().toISOString());
-  await setSetting(env.DB, 'last_backup_key', key);
-  return key;
-}
-
-/** A backup is overdue after 8 days: the weekly job plus a day's grace. */
-export const BACKUP_STALE_DAYS = 8;
-
-/** When the last backup was made (null if never), and whether that's too long ago. */
-export async function backupStatus(env: Env): Promise<{ last_at: string | null; key: string | null; stale: boolean }> {
-  const last = await getSetting(env.DB, 'last_backup_at');
-  const key = await getSetting(env.DB, 'last_backup_key');
-  const stale = !last || Date.now() - Date.parse(last) > BACKUP_STALE_DAYS * 24 * 3600 * 1000;
-  return { last_at: last, key, stale };
-}
-
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     setGoogleBooksKey(env.GOOGLE_BOOKS_API_KEY);
@@ -256,7 +226,7 @@ export default {
   },
 
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(backup(env).then((k) => console.log(`backup written: ${k}`)));
+    ctx.waitUntil(startBackup(env).then((k) => console.log(`backup started: ${k}`)).catch((e) => console.error('backup could not start:', e instanceof Error ? e.message : e)));
     ctx.waitUntil(coverUpkeep(env).catch((e) => console.error('cover upkeep failed:', e instanceof Error ? e.message : e)));
     ctx.waitUntil(classifyUnclassified(env).then((n) => n && console.log(`classifying ${n} books that were missed`)).catch((e) => console.error('classify retry failed:', e instanceof Error ? e.message : e)));
   },

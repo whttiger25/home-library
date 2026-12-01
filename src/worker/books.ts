@@ -154,6 +154,15 @@ export async function linkPlacement(db: D1Database, placementId: number, workId:
     if (retired) await run(db, 'UPDATE placements SET current = 1, retired_by_photo = ? WHERE id = ?', retired.was, retired.id);
     return null;
   }
+  // Two match jobs running side by side can pick the same copy for two sightings (two copies of a
+  // book in one photo, matched in different batches). The later sighting takes a copy of its own.
+  const clash = await first<{ id: number }>(db, 'SELECT id FROM placements WHERE copy_id = ? AND current = 1 AND id < ? LIMIT 1', copyId, placementId);
+  if (clash) {
+    const own = await insertId(db, 'INSERT INTO copies (work_id) VALUES (?)', workId);
+    await run(db, 'UPDATE placements SET copy_id = ? WHERE id = ?', own, placementId);
+    // (The older sighting both jobs retired stays retired: the earlier job's sighting replaced it.)
+    return own;
+  }
   // Seen on a shelf, so it's here (a loaned or missing book has come back).
   await run(
     db,
@@ -179,6 +188,16 @@ export async function refreshWorkKey(db: D1Database, workId: number): Promise<vo
   }
   await run(db, 'UPDATE works SET norm_key = ? WHERE id = ?', workKey(w.title, authors), workId);
 }
+
+/**
+ * SQL: does this copy have details of its own that deleting or merging it would lose? (Notes,
+ * rating, read status, loan, owner, condition, value, give-away decision, wishlist, tags, or a
+ * "No, I have two" answer.) `c` is the copies table's alias.
+ */
+export const hasPersonal = (c: string) =>
+  `(${c}.notes IS NOT NULL OR ${c}.rating IS NOT NULL OR ${c}.read_status IS NOT NULL OR ${c}.loaned_to IS NOT NULL OR ${c}.owner IS NOT NULL
+    OR ${c}.condition IS NOT NULL OR ${c}.est_value IS NOT NULL OR ${c}.giveaway IS NOT NULL OR COALESCE(${c}.wishlist, 0) = 1
+    OR COALESCE(${c}.separate_copy, 0) = 1 OR COALESCE(${c}.tags, '[]') NOT IN ('[]', ''))`;
 
 /** Sighting states that can still be linked to a copy. */
 const LINKABLE = ['pending', 'review'];

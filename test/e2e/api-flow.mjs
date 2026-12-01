@@ -116,6 +116,17 @@ const spanish = books.find((b) => b.language === 'es');
 check(spanish && spanish.title === '¿Dónde está Spot?', 'Spanish book kept its language');
 check((await call('/books?language=es')).books.length === 2, 'language filter');
 check((await call('/books?q=matil')).books.length === 2, 'title search');
+check((await call('/books?q=%25')).books.length === 0 && (await call('/books?q=_')).books.length === 0, '% and _ in a search are plain characters, not wildcards');
+{
+  const before = (await call('/me')).backup?.last_at ?? null;
+  const started = await call('/backup', { method: 'POST' });
+  let after = before;
+  for (let i = 0; i < 40 && after === before; i++) {
+    await sleep(500);
+    after = (await call('/me')).backup?.last_at ?? null;
+  }
+  check(started.started && after && after !== before && (await call('/me')).backup.key === `backups/${started.started}/`, `Back up now: every table saved by its own job, then counted (${started.started})`);
+}
 const matilda = books.find((b) => b.title === 'Matilda' && b.location?.shelf === 1);
 check(matilda.location.shelf === 1 && matilda.location.bbox, 'Matilda has a location and highlight box');
 await call(`/books/${matilda.copy_id}`, { method: 'PATCH', json: { notes: 'Signed copy', rating: 5, read_status: 'read' } });

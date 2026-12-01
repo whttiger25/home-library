@@ -36,7 +36,13 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   });
   if (res.status === 401 && path !== '/login') onUnauthorized();
   const text = await res.text();
-  const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  let data: Record<string, unknown> = {};
+  try {
+    data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    // Not JSON: e.g. Cloudflare's own error page when the server is overloaded.
+    throw new ApiError(res.ok ? 'The server sent an unexpected reply. Please try again.' : `The server couldn’t do that just now (error ${res.status}). Please try again in a moment.`, res.status);
+  }
   if (!res.ok) throw new ApiError(String(data.error ?? `Request failed (${res.status})`), res.status, data.code as string | undefined);
   return data as T;
 }

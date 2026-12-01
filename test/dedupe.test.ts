@@ -62,14 +62,15 @@ describe('removing the double reading', () => {
     expect(await one('SELECT match_state, current FROM placements WHERE id = 361')).toEqual({ match_state: 'pending', current: 1 });
   });
 
-  it('Check for duplicates: merges two catalogued copies, keeping the tighter sighting and removing the empty copy', async () => {
+  it('Check for duplicates: merges two catalogued copies into the older one, on the tighter sighting', async () => {
     await exec('INSERT INTO copies (id, work_id) VALUES (360, 1), (361, 1)');
     await sighting(360, 23, owlMoonLoose, 360, 'matched');
     await sighting(361, 24, owlMoonTight, 361, 'matched');
     expect(await dedupeSections(env, 7, 5, 5)).toBe(0); // catalogued: only on request
     expect(await dedupeSections(env, 7, 5, 5, true)).toBe(1);
     expect(await one('SELECT COUNT(*) AS n FROM copies')).toEqual({ n: 1 });
-    expect(await one('SELECT id FROM copies')).toEqual({ id: 361 });
+    expect(await one('SELECT id FROM copies')).toEqual({ id: 360 }); // the older copy (its history is the book's)
+    expect(await one('SELECT copy_id, current FROM placements WHERE id = 361')).toEqual({ copy_id: 360, current: 1 }); // on the tight outline
     expect(await dedupeSections(env, 7, 5, 5, true)).toBe(0); // safe to repeat
   });
 

@@ -58,8 +58,10 @@ books.get('/books', async (c) => {
   const where: string[] = [];
   const params: unknown[] = [];
   if (q) {
-    where.push('(w.title LIKE ? OR w.authors LIKE ? OR w.series LIKE ?)');
-    params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+    // %, _ and \ in the search text are plain characters, not wildcards.
+    const like = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+    where.push("(w.title LIKE ? ESCAPE '\\' OR w.authors LIKE ? ESCAPE '\\' OR w.series LIKE ? ESCAPE '\\')");
+    params.push(like, like, like);
   }
   for (const [param, col] of [['room_id', 'r.id'], ['bookcase_id', 'b.id']] as const) {
     const v = Number(c.req.query(param));
