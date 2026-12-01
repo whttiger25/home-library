@@ -22,7 +22,7 @@ All three phases of the PRD are built: 1 (Catalog), 2 (Search & locate) and 3 (R
 - **Missing covers:** for books with no cover (or a missing or blank one), the app searches further: by ISBN, other editions of the same book, and a title + author search that only accepts a near-exact title with the same author. Whatever it can't find, **Find › Filters › Cover › No cover** lists with a 📷 button on each row (sort by Location for one pass round the house): take a photo, drag a box round the cover, and it becomes the cover, no AI needed. Accepting a book in Review that has no cover anywhere offers **📷 Add cover** right away, while it's in your hand. Any book page can **Replace** its cover with a photo, or **Remove photo** to go back. Blank covers (e.g. a database's scan of an empty first page) are spotted on the phone as they load: very bright and under 4% dark. They're hidden and the book is treated as having no cover; your own photos are never checked.
 - **Rescans:** photographing a bookcase again updates it. Books seen again keep their notes and ratings; books no longer seen drop off the shelf. Deleting a photo undoes what it changed.
 - **Models per task:** Settings › AI models picks Opus 5.5, Sonnet 5.5 or Haiku 5.5 for each job (reading spines, finding shelves, cover photos, classifying, understanding descriptions, Ask, reorganisation plans). Changes apply immediately, no redeploy.
-- **Model comparison:** on any finished photo (Bookcase › Photos › Compare models), re-read its shelves with Opus, Sonnet and Haiku side by side. Each is scored against your reviewed catalog (correct, confidently wrong, missed, cost, time), with the spines where they disagree. The catalog is not changed; costs show up as "Model comparison" in Settings. Earlier runs can be reopened from **Settings › Model comparisons**. Each model can also be run with the **tighter outlines** version of the spine instructions (outline only the visible spine; a book's own cover beside its spine isn't another book). The scores add **Overlapping outlines** (neighbouring outlines covering the same spot, with the catalog's current count for reference), and an **Outlines** view draws each run's boxes on the photo. Once it looks better on your shelves, switch scanning to it in **Settings › AI models › Spine outlines** (standard by default).
+- **Model comparison:** on any finished photo (Bookcase › Photos › Compare models), re-read its shelves with Opus, Sonnet and Haiku side by side. Each is scored against your reviewed catalog (correct, confidently wrong, missed, cost, time), with the spines where they disagree. The catalog is not changed; costs show up as "Model comparison" in Settings. Earlier runs can be reopened from **Settings › Model comparisons**. Each model can also be run with the **tighter outlines** version of the spine instructions (outline only the visible spine; a book's own cover beside its spine isn't another book). The scores add **Overlapping outlines** (outlines covering the same spot both side to side and top to bottom, so books lying flat in a stack don't count; readings are matched to books by position in both directions too, with the catalog's current count for reference), and an **Outlines** view draws each run's boxes on the photo. Once it looks better on your shelves, switch scanning to it in **Settings › AI models › Spine outlines** (standard by default).
 - **Costs:** every Claude call is logged with its cost and model. Settings shows spend this month, with an alert level and a hard cap ($5 / $10 by default).
 - **Backups:** a weekly scheduled job saves the whole catalog as JSON in R2 (last 8 kept). Settings shows when the last backup was made and has **Back up now**; if there's been none for 8 days, a banner says the weekly backup may have stopped. D1 Time Travel can also restore the database to any point in the last 7 days.
 
@@ -86,15 +86,16 @@ Code map:
 | `src/client/api.ts`, `access.tsx` | API calls; view-only blocking and notice |
 | `src/worker/index.ts` | API entry, auth, view-only guard, images, usage, settings, queue + cron handlers |
 | `src/worker/auth.ts` | signed session tokens (household or viewer) |
-| `src/worker/routes/` | `scan`, `library` (incl. duplicate check), `review` (lookup), `books`, `find` (Ask), `organize` (outgrown, plans), `compare` |
-| `src/worker/pipeline.ts` | background jobs: read spines, merge left/right parts, match, classify, finish photo |
+| `src/worker/routes/` | `scan`, `library` (incl. Check for duplicates), `review` (lookup, pull list), `books`, `find` (Ask, Changes, moved-copy merge), `organize` (outgrown, plans), `compare` |
+| `src/worker/pipeline.ts` | background jobs: read spines, count once books seen twice (overlapping sections, left/right parts), match, classify, finish photo |
+| `src/worker/catalog.ts` | matching a spine against your own catalog before the book databases |
 | `src/worker/covers.ts` | cover copies in R2, Google size variants, missing-cover search, your cover photos, weekly upkeep |
 | `src/worker/metadata.ts` | Open Library / Google Books search, ISBN lookup, scoring, auto-add rule |
-| `src/worker/books.ts` | works, copies and placements; rescans reuse copies |
+| `src/worker/books.ts` | works, copies and placements; rescans reuse copies (this shelf first, then a copy not on any shelf) |
 | `src/worker/prompts.ts` | every Claude prompt and its output schema |
 | `src/worker/claude.ts` | the one Claude client: per-task model, budget check, streaming, structured output, usage logging |
 | `src/shared/` | `geometry` (crops, coordinates), `text` (matching, ISBNs, author credits, shelf positions in words), `search`, `color`, `overlap` (left/right alignment), `planner` (placement + moving plan), `compare`, `models`, `cost`, `types` |
-| `migrations/` | D1 schema, applied in order (0006–0007 add cover copies and cover search) |
+| `migrations/` | D1 schema, applied in order (0006–0007 cover copies and cover search, 0008 “No, I have two” copies) |
 
 ## Deploy (one time)
 
@@ -167,13 +168,14 @@ npm run dev                           # http://localhost:5173 (Worker, D1, R2 an
 ```bash
 npm test                              # unit tests: geometry, matching, lookups and ISBNs, search, colours,
                                       # left/right alignment, planner, comparisons, costs, auth/view-only,
-                                      # tapping spines, covers (copying, Google sizes, blank, search, photos)
+                                      # tapping spines, covers (copying, Google sizes, blank, search, photos),
+                                      # your-catalog-first matching, spines counted twice, deploy config
 npm run typecheck
 ```
 
 Every push also runs the build (type check included) and the unit tests on GitHub (`.github/workflows/checks.yml`), so a broken change shows as a red ✗ on the commit, with an email from GitHub, instead of only as a failed Cloudflare deploy. It doesn't deploy anything; Cloudflare Workers Builds still deploys `main` itself. `test/config.test.ts` checks `wrangler.jsonc` the way Cloudflare will at deploy time: the weekly schedule must be a valid Cloudflare cron (day-of-week 1–7 or SUN–SAT, not 0), the database ID must be real, and migrations numbered in order.
 
-`test/covers.test.ts` runs the cover code against a real SQLite database (Node's built-in `node:sqlite`, loaded with the app's migrations) with fake R2, queue and book-database servers. It (and `config.test.ts`) is type-checked with its own `tsconfig.test.json` (Worker types plus Node's), so the Worker code itself can't accidentally use Node-only features.
+`test/covers.test.ts`, `catalog.test.ts` and `dedupe.test.ts` run database code against a real SQLite database (Node's built-in `node:sqlite`, loaded with the app's migrations, via `test/fake-d1.ts`), with fake R2, queue and book-database servers where needed. They (and `config.test.ts`) are type-checked with its own `tsconfig.test.json` (Worker types plus Node's), so the Worker code itself can't accidentally use Node-only features.
 
 End-to-end test of the whole scan → review → catalog flow, without spending anything, using a stand-in for the Claude API:
 
@@ -190,9 +192,10 @@ BASE=http://localhost:5173 PASSWORD=<your local password> node test/e2e/api-flow
 | Setting | Where | Default |
 | --- | --- | --- |
 | Claude model per task | Settings screen › AI models (defaults in `src/shared/models.ts`) | Opus 5.5 for spines, shelves, covers and reorganisation plans; Haiku 5.5 for classifying, descriptions and Ask |
+| Spine outlines | Settings screen › AI models › Spine outlines (try it first in Compare models) | Standard (Tighter outlines available) |
 | Reader's age / reading level | Settings screen › Reader | not set (Outgrown needs it) |
 | Monthly alert / hard cap | Settings screen (or `MONTHLY_ALERT_USD` / `MONTHLY_CAP_USD`) | $5 / $10 |
-| Backup schedule | `triggers.crons` in `wrangler.jsonc` | Sundays 09:17 UTC (the same weekly job retries covers that couldn't be reached, searches new coverless books, and removes unused cover photos) |
+| Backup schedule | `triggers.crons` in `wrangler.jsonc`; Settings › About shows the last backup and has **Back up now**, and a banner appears if there's been none for 8 days | Sundays 09:17 UTC (the same weekly job retries covers that couldn't be reached, searches new coverless books, and removes unused cover photos) |
 | Book covers | Settings screen › Book covers: counts, **Copy … covers now**, **Look for / Search again for missing covers** | automatic after scans and reviews |
 | Prices used for cost tracking | `src/shared/cost.ts` | Anthropic list prices |
 
