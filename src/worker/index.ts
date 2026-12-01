@@ -4,11 +4,11 @@ import { ZodError } from 'zod';
 import { SESSION_COOKIE, SESSION_DAYS, checkImageSignature, checkSessionToken, makeSessionToken, passwordMatches, viewerMayRequest, type Role } from './auth';
 import { SPINE_PROMPT_SETTING, TASKS, isModelId, isSpinePromptId, settingKeyForTask } from '../shared/models';
 import { AiNotConfiguredError, BudgetExceededError, ClaudeOutputError, getBudget, getTaskModels } from './claude';
-import { all, getSetting, run, setSetting } from './db';
+import { all, first, getSetting, run, setSetting } from './db';
 import type { Env, Job } from './env';
 import { coverStatus, coverUpkeep, kickCovers, markBlank, researchMissingCovers } from './covers';
 import { setGoogleBooksKey } from './metadata';
-import { failJob, handleJob, isPermanent } from './pipeline';
+import { classifyUnclassified, failJob, handleJob, isPermanent } from './pipeline';
 import { books } from './routes/books';
 import { compare } from './routes/compare';
 import { find } from './routes/find';
@@ -100,6 +100,8 @@ app.get('/me', async (c) => {
     budget,
     models: await getTaskModels(c.env),
     spine_prompt: isSpinePromptId(await getSetting(c.env.DB, SPINE_PROMPT_SETTING)) ? await getSetting(c.env.DB, SPINE_PROMPT_SETTING) : 'standard',
+    // For the Review tab's badge (the app asks every 30 s; a count is all it needs).
+    review_waiting: (await first<{ n: number }>(c.env.DB, "SELECT COUNT(*) AS n FROM review_items WHERE state IN ('open', 'deeper')"))?.n ?? 0,
     backup: await backupStatus(c.env),
   });
 });
@@ -256,5 +258,6 @@ export default {
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(backup(env).then((k) => console.log(`backup written: ${k}`)));
     ctx.waitUntil(coverUpkeep(env).catch((e) => console.error('cover upkeep failed:', e instanceof Error ? e.message : e)));
+    ctx.waitUntil(classifyUnclassified(env).then((n) => n && console.log(`classifying ${n} books that were missed`)).catch((e) => console.error('classify retry failed:', e instanceof Error ? e.message : e)));
   },
 } satisfies ExportedHandler<Env, Job>;

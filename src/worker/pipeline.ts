@@ -8,7 +8,7 @@ import { AiNotConfiguredError, BudgetExceededError, callClaude, callClaudeDetail
 import type { Reading } from '../shared/compare';
 import { isSpinePromptId, parseVariant, SPINE_PROMPT_SETTING } from '../shared/models';
 import { maybeFinishComparison } from './routes/compare';
-import { all, first, getSetting, insertId, parseJson, run } from './db';
+import { all, first, getSetting, inIds, insertId, jsonIds, parseJson, run } from './db';
 import type { Env, Job } from './env';
 import { findCandidates, shouldAutoAccept } from './metadata';
 import { ClassifySchema, SpinesSchema, classifyPrompt, readShelfPrompt } from './prompts';
@@ -61,8 +61,8 @@ async function relookup(env: Env, reviewIds: number[]): Promise<void> {
     const mine = await catalogCandidates(env.DB, { title: item.read_title, author: item.read_author, language: item.read_language });
     const known = catalogAutoMatch(item.confidence, { title: item.read_title, author: item.read_author }, mine);
     if (known) {
-      await linkPlacement(env.DB, item.placement_id, known.work_id);
-      await run(env.DB, "UPDATE review_items SET state = 'resolved', resolution = ?, resolved_at = datetime('now') WHERE id = ?", `matched your catalog: ${known.title}`, rid);
+      if ((await linkPlacement(env.DB, item.placement_id, known.work_id)) != null)
+        await run(env.DB, "UPDATE review_items SET state = 'resolved', resolution = ?, resolved_at = datetime('now') WHERE id = ? AND state != 'resolved'", `matched your catalog: ${known.title}`, rid);
       continue;
     }
     const candidates = await findCandidates({ title: item.read_title, author: item.read_author, language: item.read_language });
@@ -70,8 +70,8 @@ async function relookup(env: Env, reviewIds: number[]): Promise<void> {
     if (best && shouldAutoAccept(item.confidence, { title: item.read_title, author: item.read_author }, best)) {
       const read = readAsCandidate(item);
       const w = await findOrCreateWork(env.DB, { ...best, series: best.series ?? read.series, language: item.read_language ?? best.language });
-      await linkPlacement(env.DB, item.placement_id, w.id);
-      await run(env.DB, "UPDATE review_items SET state = 'resolved', resolution = ?, resolved_at = datetime('now') WHERE id = ?", `matched on re-lookup: ${best.title}`, rid);
+      if ((await linkPlacement(env.DB, item.placement_id, w.id)) != null)
+        await run(env.DB, "UPDATE review_items SET state = 'resolved', resolution = ?, resolved_at = datetime('now') WHERE id = ? AND state != 'resolved'", `matched on re-lookup: ${best.title}`, rid);
       if (w.created) newWorks.push(w.id);
     } else {
       await run(env.DB, 'UPDATE review_items SET candidates = ? WHERE id = ?', JSON.stringify([readAsCandidate(item), ...mine, ...candidates].slice(0, 5)), rid);
@@ -80,6 +80,17 @@ async function relookup(env: Env, reviewIds: number[]): Promise<void> {
   for (let i = 0; i < newWorks.length; i += CLASSIFY_BATCH) {
     await env.JOBS.send({ type: 'classify', workIds: newWorks.slice(i, i + CLASSIFY_BATCH) });
   }
+}
+
+/**
+ * Queue classification for books that never got it (a match job that failed partway, a classify
+ * job that failed for good, or Claude leaving a book out). Run by the weekly job; capped so one
+ * run stays small.
+ */
+export async function classifyUnclassified(env: Env, max = 200): Promise<number> {
+  const ids = (await all<{ id: number }>(env.DB, 'SELECT id FROM works WHERE classified = 0 ORDER BY id LIMIT ?', max)).map((r) => r.id);
+  for (let i = 0; i < ids.length; i += CLASSIFY_BATCH) await env.JOBS.send({ type: 'classify', workIds: ids.slice(i, i + CLASSIFY_BATCH) });
+  return ids.length;
 }
 
 /** Errors that retrying will not fix. */
@@ -91,8 +102,13 @@ export function isPermanent(e: unknown): boolean {
 export async function failJob(env: Env, job: Job, error: string): Promise<void> {
   if (job.type === 'read_crop') {
     await run(env.DB, "UPDATE photo_crops SET status = 'failed', error = ? WHERE id = ?", error, job.cropId);
-    const c = await first<{ photo_id: number }>(env.DB, 'SELECT photo_id FROM photo_crops WHERE id = ?', job.cropId);
-    if (c) await maybeFinishPhoto(env, c.photo_id);
+    const c = await first<{ photo_id: number; shelf_idx: number; bookcase_id: number; part: Part }>(
+      env.DB,
+      'SELECT pc.photo_id, pc.shelf_idx, ph.bookcase_id, ph.part FROM photo_crops pc JOIN photos ph ON ph.id = pc.photo_id WHERE pc.id = ?',
+      job.cropId,
+    );
+    // The shelf's other sections may all be read now: run its duplicate checks, then finish.
+    if (c) await afterSectionRead(env, { id: c.photo_id, bookcase_id: c.bookcase_id, part: c.part }, c.shelf_idx, null);
   } else if (job.type === 'match') {
     for (const id of job.placementIds) {
       await sendToReview(env, id, `Lookup failed: ${error}`, []);
@@ -157,9 +173,15 @@ async function readCrop(env: Env, cropId: number, baseUrl: string): Promise<void
     id: number; photo_id: number; shelf_idx: number; x: number; y: number; w: number; h: number;
     own_x0: number; own_x1: number; px_w: number; px_h: number; key: string; status: string;
   }>(env.DB, 'SELECT * FROM photo_crops WHERE id = ?', cropId);
-  if (!crop || crop.status === 'done') return;
+  if (!crop) return;
   const photo = await first<{ id: number; bookcase_id: number; part: Part }>(env.DB, 'SELECT id, bookcase_id, part FROM photos WHERE id = ?', crop.photo_id);
   if (!photo) return;
+  if (crop.status === 'done') {
+    // Already read (a retry, or the job delivered twice): make sure what follows reading happened,
+    // or the photo would wait for its books to be matched forever.
+    await afterSectionRead(env, photo, crop.shelf_idx, cropId);
+    return;
+  }
 
   const version = await getSetting(env.DB, SPINE_PROMPT_SETTING);
   const prompt = readShelfPrompt(crop.px_w, crop.px_h, isSpinePromptId(version) ? version : 'standard');
@@ -204,16 +226,26 @@ async function readCrop(env: Env, cropId: number, baseUrl: string): Promise<void
   }
 
   await run(env.DB, "UPDATE photo_crops SET status = 'done', error = NULL WHERE id = ?", cropId);
-  if (ids.length) {
-    // Spines read twice where this photo's sections overlap; then, for a left/right part photo,
-    // books also in the other part's photo. Both before matching, so nothing is added twice.
-    await dedupeSections(env, photo.id, crop.shelf_idx, shelf.id);
-    if (photo.part !== 'whole') await dedupeHalves(env, photo.id, photo.bookcase_id, photo.part, crop.shelf_idx, shelf.id);
-    const still = await all<{ id: number }>(env.DB, "SELECT id FROM placements WHERE crop_id = ? AND match_state = 'pending'", cropId);
-    ids.splice(0, ids.length, ...still.map((r) => r.id));
-  }
-  for (let i = 0; i < ids.length; i += MATCH_BATCH) {
-    await env.JOBS.send({ type: 'match', placementIds: ids.slice(i, i + MATCH_BATCH) });
+  await afterSectionRead(env, photo, crop.shelf_idx, cropId);
+}
+
+/**
+ * Everything that follows reading a shelf section; safe to run again (a retried job resumes here).
+ * Once the shelf's sections are all read, spines read twice where sections overlap are counted
+ * once, and for a left/right part photo, books also in the other part's photo (both before
+ * matching, so nothing is added twice). Then this section's waiting spines are queued for
+ * matching (a match job skips any that are no longer waiting).
+ */
+async function afterSectionRead(env: Env, photo: { id: number; bookcase_id: number; part: Part }, shelfIdx: number, cropId: number | null): Promise<void> {
+  const shelf = await first<{ id: number }>(env.DB, 'SELECT id FROM shelves WHERE bookcase_id = ? AND idx = ?', photo.bookcase_id, shelfIdx);
+  if (!shelf) return;
+  await dedupeSections(env, photo.id, shelfIdx, shelf.id);
+  if (photo.part !== 'whole') await dedupeHalves(env, photo.id, photo.bookcase_id, photo.part, shelfIdx, shelf.id);
+  if (cropId != null) {
+    const waiting = (await all<{ id: number }>(env.DB, "SELECT id FROM placements WHERE crop_id = ? AND current = 1 AND match_state = 'pending'", cropId)).map((r) => r.id);
+    for (let i = 0; i < waiting.length; i += MATCH_BATCH) {
+      await env.JOBS.send({ type: 'match', placementIds: waiting.slice(i, i + MATCH_BATCH) });
+    }
   }
   await recomputePositions(env.DB, [shelf.id]);
   await maybeFinishPhoto(env, photo.id);
@@ -463,7 +495,7 @@ async function classifyWorks(env: Env, workIds: number[]): Promise<void> {
   const rows = await all<{
     id: number; title: string; subtitle: string | null; authors: string; series: string | null;
     language: string | null; subjects: string; publish_year: number | null; page_count: number | null;
-  }>(env.DB, `SELECT * FROM works WHERE classified = 0 AND id IN (${workIds.map(() => '?').join(',')})`, ...workIds);
+  }>(env.DB, `SELECT * FROM works WHERE classified = 0 AND ${inIds('id')}`, jsonIds(workIds));
   if (rows.length === 0) return;
 
   const input = rows.map((r) => ({
@@ -551,15 +583,15 @@ export async function maybeFinishPhoto(env: Env, photoId: number): Promise<void>
         : part === 'right'
           ? ` AND (part = 'right' OR (COALESCE(part, 'whole') = 'whole' AND bbox IS NOT NULL AND ${centre} >= 0.5))`
           : '';
-    const inShelves = `shelf_id IN (${shelfIds.map(() => '?').join(',')})`;
+    const inShelves = inIds('shelf_id');
     const stale = `current = 1 AND (photo_id IS NULL OR photo_id != ?) AND ${inShelves}
                    AND seen_at <= (SELECT created_at FROM photos WHERE id = ?)${inPart}`;
     await env.DB.batch([
       env.DB.prepare(
         `UPDATE review_items SET state = 'resolved', resolution = 'superseded by a newer photo', resolved_at = datetime('now')
           WHERE state != 'resolved' AND placement_id IN (SELECT id FROM placements WHERE ${stale})`,
-      ).bind(photoId, ...shelfIds, photoId),
-      env.DB.prepare(`UPDATE placements SET current = 0, retired_by_photo = ? WHERE ${stale}`).bind(photoId, photoId, ...shelfIds, photoId),
+      ).bind(photoId, jsonIds(shelfIds), photoId),
+      env.DB.prepare(`UPDATE placements SET current = 0, retired_by_photo = ? WHERE ${stale}`).bind(photoId, photoId, jsonIds(shelfIds), photoId),
     ]);
     await recomputePositions(env.DB, shelfIds);
   }

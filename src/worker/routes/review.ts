@@ -8,7 +8,7 @@ import type { Candidate } from '../../shared/types';
 import { findOrCreateWork, linkPlacement, recomputePositions } from '../books';
 import { hasCover, kickCovers, PHOTO_COVER_PREFIX, usePhotoCover } from '../covers';
 import { callClaude, imageBlock } from '../claude';
-import { all, first, parseJson, run } from '../db';
+import { all, first, inIds, jsonIds, parseJson, run } from '../db';
 import type { Env } from '../env';
 import { findCandidates, lookupIsbn, takeSourceStatus } from '../metadata';
 import { CoverSchema, coverPrompt } from '../prompts';
@@ -62,17 +62,20 @@ review.get('/review', async (c) => {
     ? await all<{ id: number; photo_id: number; shelf_id: number; bbox: string; title: string }>(
         c.env.DB,
         `SELECT p.id, p.photo_id, p.shelf_id, p.bbox, w.title FROM placements p JOIN copies cp ON cp.id = p.copy_id JOIN works w ON w.id = cp.work_id
-          WHERE p.current = 1 AND p.match_state = 'matched' AND p.bbox IS NOT NULL AND p.photo_id IN (${photoIds.map(() => '?').join(',')})`,
-        ...photoIds,
+          WHERE p.current = 1 AND p.match_state = 'matched' AND p.bbox IS NOT NULL AND ${inIds('p.photo_id')}`,
+        jsonIds(photoIds),
       )
     : [];
+  // Outlines parsed once, grouped by photo and shelf, so each item only looks at its own shelf.
+  const byShelf = new Map<string, { id: number; box: Rect; title: string }[]>();
+  for (const n of neighbours) {
+    const k = `${n.photo_id}|${n.shelf_id}`;
+    byShelf.set(k, [...(byShelf.get(k) ?? []), { id: n.id, box: JSON.parse(n.bbox) as Rect, title: n.title }]);
+  }
   const overlapsFor = (r: (typeof rows)[number]): string[] => {
     const box = parseJson<Rect | null>(r.bbox, null);
     if (!box) return [];
-    return neighbours
-      .filter((n) => n.photo_id === r.photo_id && n.shelf_id === r.shelf_id && n.id !== r.placement_id)
-      .filter((n) => outlinesOverlap(box, JSON.parse(n.bbox) as Rect))
-      .map((n) => n.title);
+    return (byShelf.get(`${r.photo_id}|${r.shelf_id}`) ?? []).filter((n) => n.id !== r.placement_id && outlinesOverlap(box, n.box)).map((n) => n.title);
   };
   return c.json({
     items: frontFirst(
@@ -101,8 +104,8 @@ function frontFirst<T extends { overlaps: string[] }>(items: T[]): T[] {
 /** Move several unsure items to Deeper look at once (the pull list). */
 review.post('/review/deeper', async (c) => {
   const { ids } = z.object({ ids: z.array(z.number().int()).min(1).max(200) }).parse(await c.req.json());
-  const r = await c.env.DB.prepare(`UPDATE review_items SET state = 'deeper' WHERE state = 'open' AND id IN (${ids.map(() => '?').join(',')})`)
-    .bind(...ids)
+  const r = await c.env.DB.prepare(`UPDATE review_items SET state = 'deeper' WHERE state = 'open' AND ${inIds('id')}`)
+    .bind(jsonIds(ids))
     .run();
   return c.json({ moved: r.meta.changes });
 });
@@ -130,15 +133,23 @@ review.post('/review/:id/resolve', async (c) => {
       z.object({ action: z.literal('reopen') }),
     ])
     .parse(await c.req.json());
-  const item = await first<{ id: number; placement_id: number; state: string }>(c.env.DB, 'SELECT id, placement_id, state FROM review_items WHERE id = ?', id);
+  const item = await first<{ id: number; placement_id: number; state: string; current: number | null; match_state: string | null }>(
+    c.env.DB,
+    'SELECT ri.id, ri.placement_id, ri.state, p.current, p.match_state FROM review_items ri LEFT JOIN placements p ON p.id = ri.placement_id WHERE ri.id = ?',
+    id,
+  );
   if (!item) return c.json({ error: 'not found' }, 404);
+  // The card may be out of date: settled in the background meanwhile (Look up again, a newer photo,
+  // a duplicate). Acting on it then would bring it back or add the book twice.
+  const stale = 'This one was already sorted out in the background. Showing the latest list.';
+  if (item.state === 'resolved' || !item.current || item.match_state !== 'review') return c.json({ error: stale, code: 'stale' }, 409);
 
   if (body.action === 'deeper') {
-    await run(c.env.DB, "UPDATE review_items SET state = 'deeper' WHERE id = ?", id);
+    await run(c.env.DB, "UPDATE review_items SET state = 'deeper' WHERE id = ? AND state = 'open'", id);
     return c.json({ ok: true });
   }
   if (body.action === 'reopen') {
-    await run(c.env.DB, "UPDATE review_items SET state = 'open' WHERE id = ?", id);
+    await run(c.env.DB, "UPDATE review_items SET state = 'open' WHERE id = ? AND state = 'deeper'", id);
     return c.json({ ok: true });
   }
   if (body.action === 'not_book') {
@@ -153,6 +164,7 @@ review.post('/review/:id/resolve', async (c) => {
   if (!w) return c.json({ error: 'That book is no longer in the catalog.' }, 404);
   await usePhotoCover(c.env.DB, w.id, body.candidate.photo_cover);
   const copyId = await linkPlacement(c.env.DB, item.placement_id, w.id);
+  if (copyId == null) return c.json({ error: stale, code: 'stale' }, 409);
   await resolveItem(c.env, id, `accepted: ${body.candidate.title}`);
   if (w.created) await c.env.JOBS.send({ type: 'classify', workIds: [w.id] });
   c.executionCtx.waitUntil(kickCovers(c.env));

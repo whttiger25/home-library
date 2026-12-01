@@ -6,7 +6,7 @@ import { isPart, type Part } from '../../shared/overlap';
 import type { PhotoProgress } from '../../shared/types';
 import { recomputePositions } from '../books';
 import { callClaude, imageBlock } from '../claude';
-import { all, ensureShelves, first, insertId, parseJson, run } from '../db';
+import { all, ensureShelves, first, inIds, insertId, jsonIds, parseJson, run } from '../db';
 import type { Env } from '../env';
 import { LayoutSchema, ParseScopeSchema, layoutPrompt, parseScopePrompt } from '../prompts';
 
@@ -247,7 +247,7 @@ scan.post('/photos/:id/retry', async (c) => {
     return c.json({ next: 'layout' });
   }
   if (failed.length === 0) return c.json({ next: 'none' });
-  await run(db, `UPDATE photo_crops SET status = 'uploaded', error = NULL WHERE id IN (${failed.map(() => '?').join(',')})`, ...failed.map((f) => f.id));
+  await run(db, `UPDATE photo_crops SET status = 'uploaded', error = NULL WHERE ${inIds('id')}`, jsonIds(failed.map((f) => f.id)));
   await run(db, "UPDATE photos SET status = 'reading', error = NULL WHERE id = ?", id);
   const origin = baseUrl(c.req.url);
   await c.env.JOBS.sendBatch(failed.map((f) => ({ body: { type: 'read_crop' as const, cropId: f.id, baseUrl: origin } })));

@@ -56,7 +56,10 @@ compare.post('/photos/:id/compare', async (c) => {
     }
   }
   const baseUrl = new URL(c.req.url).origin;
-  await c.env.JOBS.sendBatch(runIds.map((runId) => ({ body: { type: 'compare_crop' as const, runId, baseUrl } })));
+  // Queues accept at most 100 messages per batch.
+  for (let i = 0; i < runIds.length; i += 100) {
+    await c.env.JOBS.sendBatch(runIds.slice(i, i + 100).map((runId) => ({ body: { type: 'compare_crop' as const, runId, baseUrl } })));
+  }
   return c.json({ id: cmpId });
 });
 

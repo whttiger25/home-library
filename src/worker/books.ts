@@ -71,13 +71,16 @@ async function sameTitleIgnoringMissingAuthor(db: D1Database, c: Candidate): Pro
  * bookcase, or one that has gone missing from elsewhere, so notes and ratings survive and
  * moved books are not duplicated.
  */
-export async function linkPlacement(db: D1Database, placementId: number, workId: number): Promise<number> {
-  const p = await first<{ id: number; shelf_id: number; photo_id: number | null; part: Part | null }>(
+export async function linkPlacement(db: D1Database, placementId: number, workId: number): Promise<number | null> {
+  const p = await first<{ id: number; shelf_id: number; photo_id: number | null; part: Part | null; current: number; match_state: string }>(
     db,
-    'SELECT id, shelf_id, photo_id, part FROM placements WHERE id = ?',
+    'SELECT id, shelf_id, photo_id, part, current, match_state FROM placements WHERE id = ?',
     placementId,
   );
   if (!p) throw new Error(`placement ${placementId} not found`);
+  // Only a sighting still waiting to be matched (or in review) is linked. Something else may have
+  // settled it meanwhile, e.g. the duplicate check dropped it, or another job matched it.
+  if (!p.current || !LINKABLE.includes(p.match_state)) return null;
 
   // A copy of this work last seen on the same bookcase by an older photo (still current there, or no
   // longer placed anywhere), not yet claimed by this photo.
@@ -126,13 +129,30 @@ export async function linkPlacement(db: D1Database, placementId: number, workId:
       );
 
   let copyId: number;
+  let retired: { id: number; was: number | null } | null = null;
+  let created = false;
   if (reuse) {
     copyId = reuse.copy_id;
+    const old = await first<{ retired_by_photo: number | null }>(db, 'SELECT retired_by_photo FROM placements WHERE id = ?', reuse.old_id);
+    retired = { id: reuse.old_id, was: old?.retired_by_photo ?? null };
     await run(db, 'UPDATE placements SET current = 0, retired_by_photo = COALESCE(retired_by_photo, ?) WHERE id = ?', p.photo_id, reuse.old_id);
   } else if (moved) {
     copyId = moved.copy_id;
   } else {
     copyId = await insertId(db, 'INSERT INTO copies (work_id) VALUES (?)', workId);
+    created = true;
+  }
+  // Claim the sighting only if it's still waiting; if it was settled in the meantime, undo.
+  const claimed = await run(
+    db,
+    `UPDATE placements SET copy_id = ?, match_state = 'matched' WHERE id = ? AND current = 1 AND match_state IN (${LINKABLE.map((s) => `'${s}'`).join(', ')})`,
+    copyId,
+    placementId,
+  );
+  if (!claimed.meta.changes) {
+    if (created) await run(db, 'DELETE FROM copies WHERE id = ? AND NOT EXISTS (SELECT 1 FROM placements x WHERE x.copy_id = copies.id)', copyId);
+    if (retired) await run(db, 'UPDATE placements SET current = 1, retired_by_photo = ? WHERE id = ?', retired.was, retired.id);
+    return null;
   }
   // Seen on a shelf, so it's here (a loaned or missing book has come back).
   await run(
@@ -140,9 +160,28 @@ export async function linkPlacement(db: D1Database, placementId: number, workId:
     "UPDATE copies SET status = 'on_shelf', loaned_to = NULL, loaned_at = NULL, updated_at = datetime('now') WHERE id = ? AND status IN ('missing', 'loaned')",
     copyId,
   );
-  await run(db, "UPDATE placements SET copy_id = ?, match_state = 'matched' WHERE id = ?", copyId, placementId);
   return copyId;
 }
+
+/**
+ * Recompute a work's duplicate-check key (title + first author's surname) from its current title
+ * and authors, e.g. after they were edited, so rescans and catalog matching find it by its
+ * corrected title.
+ */
+export async function refreshWorkKey(db: D1Database, workId: number): Promise<void> {
+  const w = await first<{ title: string; authors: string }>(db, 'SELECT title, authors FROM works WHERE id = ?', workId);
+  if (!w) return;
+  let authors: string[] = [];
+  try {
+    authors = JSON.parse(w.authors) as string[];
+  } catch {
+    /* keep [] */
+  }
+  await run(db, 'UPDATE works SET norm_key = ? WHERE id = ?', workKey(w.title, authors), workId);
+}
+
+/** Sighting states that can still be linked to a copy. */
+const LINKABLE = ['pending', 'review'];
 
 /** Recompute left-to-right positions of everything currently on the given shelves. */
 export async function recomputePositions(db: D1Database, shelfIds: number[]): Promise<void> {

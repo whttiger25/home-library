@@ -76,8 +76,11 @@ export function sectionDuplicates(rows: { id: number; crop_id: number | null; bb
       const b = rows[j];
       if (a.crop_id == null || b.crop_id == null || a.crop_id === b.crop_id) continue;
       if (!a.title?.trim() || !b.title?.trim()) continue;
+      // Cheap geometry first: only the few pairs whose outlines overlap get a title comparison
+      // (a 150-book shelf has ~11,000 pairs; the Worker has about 10 ms of CPU).
+      if (!outlinesOverlap(a.bbox, b.bbox)) continue;
       const t = titleSimilarity(a.title, b.title);
-      if (t >= 0.9 && outlinesOverlap(a.bbox, b.bbox)) candidates.push({ a: i, b: j, title: t });
+      if (t >= 0.9) candidates.push({ a: i, b: j, title: t });
     }
   candidates.sort((x, y) => y.title - x.title);
   const used = new Set<number>();

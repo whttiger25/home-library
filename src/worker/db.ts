@@ -55,3 +55,10 @@ export async function shelfId(db: D1Database, bookcaseId: number, idx: number): 
   const r = await first<{ id: number }>(db, 'SELECT id FROM shelves WHERE bookcase_id = ? AND idx = ?', bookcaseId, idx);
   return r!.id;
 }
+
+/**
+ * `column IN (...)` for any number of ids. D1 accepts at most 100 bound values per query, so a
+ * list of ids goes in as one JSON array value (pair with `jsonIds(ids)`), unpacked by json_each.
+ */
+export const inIds = (column: string) => `${column} IN (SELECT value FROM json_each(?))`;
+export const jsonIds = (ids: Iterable<number>) => JSON.stringify([...ids]);

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { COLOR_NAMES } from '../../shared/color';
 import { recomputePositions } from '../books';
 import { callClaudeDetailed } from '../claude';
-import { all, first, parseJson, run } from '../db';
+import { all, first, inIds, jsonIds, parseJson, run } from '../db';
 import type { Env } from '../env';
 import { AskSchema, askPrompt } from '../prompts';
 import { COVER_COLS } from '../covers';
@@ -182,9 +182,9 @@ find.get('/photos/:id/changes', async (c) => {
     ? await all<{ copy_id: number; shelf_id: number; position: number | null; seen_at: string } & Loc>(
         db,
         `SELECT p.copy_id, p.shelf_id, p.position, p.seen_at, ${LOC} FROM placements p ${JOINS}
-          WHERE p.copy_id IN (${seen.map(() => '?').join(',')}) AND (p.photo_id IS NULL OR p.photo_id != ?)
+          WHERE ${inIds('p.copy_id')} AND (p.photo_id IS NULL OR p.photo_id != ?)
           ORDER BY p.seen_at DESC`,
-        ...seen.map((s) => s.copy_id),
+        jsonIds(seen.map((s) => s.copy_id)),
         id,
       )
     : [];
@@ -290,22 +290,25 @@ find.post('/copies/:id/merge', async (c) => {
   if (k.work_id !== d.work_id) return c.json({ error: 'These are different books.' }, 400);
   const shelves = (await all<{ shelf_id: number }>(db, 'SELECT DISTINCT shelf_id FROM placements WHERE copy_id IN (?, ?) AND current = 1', keep, duplicate)).map((r) => r.shelf_id);
   // The book is where the duplicate was seen: the original's old sighting is no longer current.
-  const dupCurrent = await first<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM placements WHERE copy_id = ? AND current = 1', duplicate);
-  if (dupCurrent?.n) await run(db, 'UPDATE placements SET current = 0 WHERE copy_id = ? AND current = 1', keep);
-  await run(db, 'UPDATE placements SET copy_id = ? WHERE copy_id = ?', keep, duplicate);
+  // It's marked as retired by the photo that saw the book in its new place, so deleting that photo
+  // puts the book back where it was.
+  const seenNow = await first<{ photo_id: number | null }>(db, 'SELECT photo_id FROM placements WHERE copy_id = ? AND current = 1 ORDER BY seen_at DESC LIMIT 1', duplicate);
   // Anything noted only on the duplicate carries over; the original's own details win.
   const fill = ['read_status', 'rating', 'notes', 'owner', 'condition', 'est_value', 'giveaway'] as const;
   const tags = [...new Set([...parseJsonArr(k.tags), ...parseJsonArr(d.tags)])];
-  await run(
-    db,
-    `UPDATE copies SET ${fill.map((f) => `${f} = COALESCE(${f}, ?)`).join(', ')}, tags = ?, updated_at = datetime('now') WHERE id = ?`,
-    ...fill.map((f) => (d[f] as unknown) ?? null),
-    JSON.stringify(tags),
-    keep,
-  );
-  // Seen on a shelf now, so it's back: no longer missing or out on loan.
-  if (dupCurrent?.n) await run(db, "UPDATE copies SET status = 'on_shelf', loaned_to = NULL, loaned_at = NULL WHERE id = ?", keep);
-  await run(db, 'DELETE FROM copies WHERE id = ?', duplicate);
+  // All or nothing: a half-done merge could leave the book on no shelf.
+  await db.batch([
+    ...(seenNow
+      ? [db.prepare('UPDATE placements SET current = 0, retired_by_photo = COALESCE(retired_by_photo, ?) WHERE copy_id = ? AND current = 1').bind(seenNow.photo_id, keep)]
+      : []),
+    db.prepare('UPDATE placements SET copy_id = ? WHERE copy_id = ?').bind(keep, duplicate),
+    db
+      .prepare(`UPDATE copies SET ${fill.map((f) => `${f} = COALESCE(${f}, ?)`).join(', ')}, tags = ?, updated_at = datetime('now') WHERE id = ?`)
+      .bind(...fill.map((f) => (d[f] as unknown) ?? null), JSON.stringify(tags), keep),
+    // Seen on a shelf now, so it's back: no longer missing or out on loan.
+    ...(seenNow ? [db.prepare("UPDATE copies SET status = 'on_shelf', loaned_to = NULL, loaned_at = NULL WHERE id = ?").bind(keep)] : []),
+    db.prepare('DELETE FROM copies WHERE id = ?').bind(duplicate),
+  ]);
   if (shelves.length) await recomputePositions(db, shelves);
   return c.json({ ok: true, copy_id: keep });
 });

@@ -8,7 +8,7 @@ import {
 import type { AgeBand } from '../../shared/types';
 import { recomputePositions } from '../books';
 import { callClaude } from '../claude';
-import { all, first, getSetting, parseJson, run, setSetting } from '../db';
+import { all, first, getSetting, inIds, jsonIds, parseJson, run, setSetting } from '../db';
 import type { Env } from '../env';
 import { SchemesSchema, schemesPrompt } from '../prompts';
 import { COVER_COLS } from '../covers';
@@ -82,11 +82,11 @@ organize.post('/copies/:id/giveaway', async (c) => {
 organize.post('/giveaway/done', async (c) => {
   const { copy_ids } = z.object({ copy_ids: z.array(z.number().int()).min(1).max(2000) }).parse(await c.req.json());
   const db = c.env.DB;
-  const marks = copy_ids.map(() => '?').join(',');
-  const shelves = await all<{ shelf_id: number }>(db, `SELECT DISTINCT shelf_id FROM placements WHERE current = 1 AND copy_id IN (${marks})`, ...copy_ids);
+  const ids = jsonIds(copy_ids);
+  const shelves = await all<{ shelf_id: number }>(db, `SELECT DISTINCT shelf_id FROM placements WHERE current = 1 AND ${inIds('copy_id')}`, ids);
   await db.batch([
-    db.prepare(`UPDATE copies SET status = 'given_away', updated_at = datetime('now') WHERE giveaway = 'give' AND id IN (${marks})`).bind(...copy_ids),
-    db.prepare(`UPDATE placements SET current = 0 WHERE current = 1 AND copy_id IN (SELECT id FROM copies WHERE status = 'given_away' AND id IN (${marks}))`).bind(...copy_ids),
+    db.prepare(`UPDATE copies SET status = 'given_away', updated_at = datetime('now') WHERE giveaway = 'give' AND ${inIds('id')}`).bind(ids),
+    db.prepare(`UPDATE placements SET current = 0 WHERE current = 1 AND copy_id IN (SELECT id FROM copies WHERE status = 'given_away' AND ${inIds('id')})`).bind(ids),
   ]);
   await recomputePositions(db, shelves.map((s) => s.shelf_id));
   return c.json({ ok: true });
@@ -337,8 +337,8 @@ organize.get('/plans/current', async (c) => {
   const books = ids.size
     ? await all<{ copy_id: number; title: string; authors: string; cover_url: string | null }>(
         db,
-        `SELECT c.id AS copy_id, w.title, w.authors, ${COVER_COLS} FROM copies c JOIN works w ON w.id = c.work_id WHERE c.id IN (${[...ids].map(() => '?').join(',')})`,
-        ...ids,
+        `SELECT c.id AS copy_id, w.title, w.authors, ${COVER_COLS} FROM copies c JOIN works w ON w.id = c.work_id WHERE ${inIds('c.id')}`,
+        jsonIds(ids),
       )
     : [];
   const shelves = await all<{ id: number; idx: number; bookcase_id: number; bookcase: string; room: string }>(

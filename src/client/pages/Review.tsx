@@ -4,7 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import type { Rect } from '../../shared/geometry';
 import type { Candidate } from '../../shared/types';
 import { LANGUAGES } from '../../shared/types';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import { reloadCatalog } from '../catalog';
 import { CandidateList, FallbackPanel } from '../components/Lookup';
 import { CoverPhotoButton } from '../components/CoverPhoto';
@@ -100,6 +100,12 @@ export function Review({ onChange }: { onChange: () => void }) {
       reloadCatalog();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      // Settled in the background meanwhile: show the up-to-date list.
+      if (e instanceof ApiError && e.code === 'stale') {
+        await load();
+        onChange();
+        reloadCatalog();
+      }
     } finally {
       setBusy(false);
     }

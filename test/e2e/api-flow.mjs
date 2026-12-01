@@ -251,6 +251,14 @@ console.log('phase 2: rescan summary and decisions');
 let rq2 = await call('/review');
 const thomas1 = rq2.items.find((i) => i.read_title === 'Thomas the Tank Engine' && i.shelf === 1);
 await call(`/review/${thomas1.id}/resolve`, { method: 'POST', json: { action: 'accept', candidate: thomas1.candidates[0] } });
+check(
+  await call(`/review/${thomas1.id}/resolve`, { method: 'POST', json: { action: 'accept', candidate: thomas1.candidates[0] } }).then(() => false, (e) => / 409 /.test(String(e))),
+  'acting on a card that was already handled is refused (no second copy)',
+);
+check(
+  await call(`/review/${thomas1.id}/resolve`, { method: 'POST', json: { action: 'deeper' } }).then(() => false, (e) => / 409 /.test(String(e))),
+  'and it cannot be brought back into the queue',
+);
 const thomasCopy = (await call('/catalog')).books.find((x) => x.title === 'Thomas the Tank Engine' && x.location?.shelf === 1).copy_id;
 const thomasCount = () => call('/catalog').then((r) => r.books.filter((x) => x.title === 'Thomas the Tank Engine').length);
 const thomases = await thomasCount();
@@ -304,6 +312,9 @@ const merged = cat.find((x) => x.copy_id === thomasCopy);
 check((await thomasCount()) === before && merged.location?.bookcase === 'Bookcase #1', '"Yes, it moved": one copy, now on Bookcase #1');
 check((await call(`/books/${thomasCopy}`)).copy.notes === 'Grandma’s copy', 'your notes kept');
 check(!(await call(`/photos/${p2m.id}/changes`)).possible_moves.length, 'question answered');
+await call(`/photos/${p2m.id}`, { method: 'DELETE' });
+const putBack = (await call('/catalog')).books.find((x) => x.copy_id === thomasCopy);
+check(putBack?.location?.bookcase === 'Bookcase #2' && (await thomasCount()) === before, `deleting the photo that moved it puts it back where it was: ${putBack?.location?.bookcase}`);
 // Old shelf rescanned first: no question needed, the same copy simply moves.
 const p2n = await scanPhoto("Bookcase #1 Hannah's room, shelf 1", 1799);
 const p2o = await scanPhoto('Bookcase #2 Living room, shelf 1');

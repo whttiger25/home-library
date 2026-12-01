@@ -29,6 +29,7 @@
     "test/config.test.ts",
     "test/fake-d1.ts",
     "test/catalog.test.ts",
-    "test/dedupe.test.ts"
+    "test/dedupe.test.ts",
+    "test/robustness.test.ts"
   ]
 }

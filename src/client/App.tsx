@@ -23,6 +23,7 @@ export interface Me {
   budget: { spent: number; alert: number; cap: number };
   backup?: { last_at: string | null; key: string | null; stale: boolean };
   spine_prompt?: 'standard' | 'tight';
+  review_waiting?: number;
 }
 
 export function App() {
@@ -31,9 +32,9 @@ export function App() {
 
   const refresh = useCallback(async () => {
     try {
-      setMe(await api<Me>('/me'));
-      const r = await api<{ counts: { open?: number; deeper?: number } }>('/review');
-      setReviewCount((r.counts.open ?? 0) + (r.counts.deeper ?? 0));
+      const m = await api<Me>('/me');
+      setMe(m);
+      setReviewCount(m.review_waiting ?? 0);
     } catch {
       setMe(null);
     }

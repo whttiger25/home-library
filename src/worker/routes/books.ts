@@ -2,7 +2,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { AGE_BAND_IDS, SIZE_CLASSES, type Candidate } from '../../shared/types';
-import { recomputePositions } from '../books';
+import { recomputePositions, refreshWorkKey } from '../books';
 import { all, first, insertId, parseJson, run } from '../db';
 import type { Env } from '../env';
 import { CandidateBody, workFor } from './review';
@@ -162,6 +162,8 @@ books.patch('/books/:id', async (c) => {
   const w = WORK_FIELDS.filter((k) => k in body);
   if (w.length) {
     await run(c.env.DB, `UPDATE works SET ${w.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...w.map((k) => dbValue(body[k])), copy.work_id);
+    // A corrected title or author must be what rescans and catalog matching look for.
+    if (w.some((k) => k === 'title' || k === 'authors')) await refreshWorkKey(c.env.DB, copy.work_id);
   }
   const cp = COPY_FIELDS.filter((k) => k in body);
   if (cp.length) {
