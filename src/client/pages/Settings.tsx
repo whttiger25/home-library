@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { MODELS, TASKS, type ModelId, type TaskId } from '../../shared/models';
+import { MODELS, SPINE_PROMPTS, TASKS, type ModelId, type SpinePromptId, type TaskId } from '../../shared/models';
 import type { Me } from '../App';
 import { api } from '../api';
 
@@ -125,8 +125,9 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
 
 function ModelSettings({ me, onChange }: { me: Me; onChange: () => void }) {
   const [models, setModels] = useState<Record<TaskId, ModelId>>(me.models);
+  const [spinePrompt, setSpinePrompt] = useState<SpinePromptId>(me.spine_prompt ?? 'standard');
   const [state, setState] = useState<'idle' | 'saving' | 'saved' | string>('idle');
-  const changed = TASKS.some((t) => models[t.id] !== me.models[t.id]);
+  const changed = TASKS.some((t) => models[t.id] !== me.models[t.id]) || spinePrompt !== (me.spine_prompt ?? 'standard');
 
   return (
     <section className="card stack">
@@ -153,9 +154,29 @@ function ModelSettings({ me, onChange }: { me: Me; onChange: () => void }) {
               </td>
             </tr>
           ))}
+          <tr>
+            <td>
+              Spine outlines
+              <div className="muted small">which version of the spine-reading instructions</div>
+            </td>
+            <td className="num">
+              <select aria-label="Spine outlines" value={spinePrompt} onChange={(e) => setSpinePrompt(e.target.value as SpinePromptId)}>
+                {SPINE_PROMPTS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                    {p.id === 'standard' ? ' (default)' : ''}
+                  </option>
+                ))}
+              </select>
+            </td>
+          </tr>
         </tbody>
       </table>
       <p className="muted small">{MODELS.map((m) => `${m.label}: ${m.note}`).join(' · ')}</p>
+      <p className="muted small">
+        “Tighter outlines” asks for outlines round the visible spine only, and not to count a book’s own cover as another book. Try it first on a
+        bookcase page: Photos › Compare models.
+      </p>
       <div className="row">
         <button
           className="primary"
@@ -163,7 +184,7 @@ function ModelSettings({ me, onChange }: { me: Me; onChange: () => void }) {
           onClick={async () => {
             setState('saving');
             try {
-              await api('/settings', { method: 'PUT', json: { models } });
+              await api('/settings', { method: 'PUT', json: { models, spine_prompt: spinePrompt } });
               setState('saved');
               onChange();
             } catch (e) {
@@ -173,7 +194,13 @@ function ModelSettings({ me, onChange }: { me: Me; onChange: () => void }) {
         >
           {state === 'saving' ? 'Saving…' : 'Save models'}
         </button>
-        <button disabled={TASKS.every((t) => models[t.id] === t.default)} onClick={() => setModels(Object.fromEntries(TASKS.map((t) => [t.id, t.default])) as Record<TaskId, ModelId>)}>
+        <button
+          disabled={TASKS.every((t) => models[t.id] === t.default) && spinePrompt === 'standard'}
+          onClick={() => {
+            setModels(Object.fromEntries(TASKS.map((t) => [t.id, t.default])) as Record<TaskId, ModelId>);
+            setSpinePrompt('standard');
+          }}
+        >
           Reset to defaults
         </button>
         {state === 'saved' && !changed && <span className="muted small">Saved</span>}

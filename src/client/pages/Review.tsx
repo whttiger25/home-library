@@ -20,6 +20,8 @@ interface Item {
   read_title: string | null;
   read_author: string | null;
   spine_text: string | null;
+  /** Identified books whose outline mostly covers the same spot. */
+  overlaps?: string[];
   read_language: string | null;
   confidence: string;
   photo_id: number | null;
@@ -184,6 +186,12 @@ export function Review({ onChange }: { onChange: () => void }) {
                 </p>
               )}
               {item.spine_text && item.spine_text !== item.read_title && <p className="muted small">Spine text: {item.spine_text}</p>}
+              {item.overlaps && item.overlaps.length > 0 && (
+                <p className="warn-text small">
+                  Its outline overlaps {item.overlaps.map((t) => `“${t}”`).join(' and ')}, so it may be part of that book (for example its cover, showing
+                  beside its spine) rather than a book of its own. If so, tap <strong>Not a book</strong>.
+                </p>
+              )}
             </div>
           </div>
 

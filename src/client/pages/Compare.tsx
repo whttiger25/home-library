@@ -3,21 +3,25 @@ import type React from 'react';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import type { ModelScore, Row } from '../../shared/compare';
-import { MODELS, type ModelId } from '../../shared/models';
+import { MODELS, SPINE_PROMPTS, parseVariant, variantKey, variantLabel, type ModelId } from '../../shared/models';
+import type { Rect } from '../../shared/geometry';
 import { api } from '../api';
-import { SpineCrop } from '../components/Photo';
+import { PhotoHighlight, SpineCrop } from '../components/Photo';
 
 interface Result {
-  comparison: { id: number; photo_id: number; models: ModelId[]; status: string; created_at: string };
+  comparison: { id: number; photo_id: number; models: string[]; status: string; created_at: string };
   photo: { id: number; width: number; height: number; bookcase_id: number };
   progress: { model: string; done: number; total: number; failed: (string | null)[] }[];
   unresolved: number;
   rows: Row[];
   scores: ModelScore[];
+  outlines: Record<string, { shelf: number; bbox: Rect }[]>;
+  referenceOverlapping: number;
 }
 
-const label = (m: string) => MODELS.find((x) => x.id === m)?.label ?? m;
-const short = (m: string) => label(m).replace(/ [0-9.]+$/, '');
+const label = (m: string) => variantLabel(m);
+const short = (m: string) => variantLabel(m, true);
+const baseModel = (v: string) => parseVariant(v)?.model ?? (v as ModelId);
 const money = (n: number) => (n < 0.01 ? `$${n.toFixed(3)}` : `$${n.toFixed(2)}`);
 const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : '—');
 
@@ -27,7 +31,8 @@ export function Compare() {
   const wanted = Number(params.get('run')) || null;
   const nav = useNavigate();
   const [estimate, setEstimate] = useState<{ crops: number; perModel: Record<ModelId, number>; measured: boolean } | null>(null);
-  const [picked, setPicked] = useState<ModelId[]>(MODELS.map((m) => m.id));
+  // Default: Opus with each version of the spine instructions, to judge the tighter outlines.
+  const [picked, setPicked] = useState<string[]>([variantKey('claude-opus-5-5'), variantKey('claude-opus-5-5', 'tight')]);
   const [history, setHistory] = useState<{ id: number; models: string[]; status: string; created_at: string; cost: number | null }[]>([]);
   const [current, setCurrent] = useState<number | null>(null);
   const [result, setResult] = useState<Result | null>(null);
@@ -81,7 +86,7 @@ export function Compare() {
     }
   }
 
-  const total = estimate ? picked.reduce((n, m) => n + estimate.perModel[m], 0) : 0;
+  const total = estimate ? picked.reduce((n, m) => n + estimate.perModel[baseModel(m)], 0) : 0;
   const running = result?.comparison.status === 'running';
 
   return (
@@ -97,19 +102,21 @@ export function Compare() {
 
       <section className="card stack">
         <h2>Run a comparison</h2>
-        {MODELS.map((m) => (
-          <label key={m.id} className="row between">
-            <span className="row">
-              <input
-                type="checkbox"
-                checked={picked.includes(m.id)}
-                onChange={(e) => setPicked(e.target.checked ? [...picked, m.id] : picked.filter((x) => x !== m.id))}
-              />
-              {m.label}
-            </span>
-            <span className="muted small">{estimate ? `≈ ${money(estimate.perModel[m.id])}` : ''}</span>
-          </label>
-        ))}
+        {MODELS.flatMap((m) =>
+          SPINE_PROMPTS.map((p) => {
+            const v = variantKey(m.id, p.id);
+            return (
+              <label key={v} className="row between">
+                <span className="row">
+                  <input type="checkbox" checked={picked.includes(v)} onChange={(e) => setPicked(e.target.checked ? [...picked, v] : picked.filter((x) => x !== v))} />
+                  {label(v)}
+                </span>
+                <span className="muted small">{estimate ? `≈ ${money(estimate.perModel[m.id])}` : ''}</span>
+              </label>
+            );
+          }),
+        )}
+        <p className="muted small">“Tighter outlines” is a newer version of the spine-reading instructions (Settings › AI models › Spine outlines).</p>
         <div className="row between">
           <button className="primary" disabled={picked.length === 0 || starting || running} onClick={start}>
             {running ? 'Running…' : starting ? 'Starting…' : 'Run comparison'}
@@ -172,6 +179,12 @@ function Results({ r, showAll, setShowAll }: { r: Result; showAll: boolean; setS
     { name: 'Wrong, unsure', hint: 'would go to review', cell: (s) => String(s.wrong - s.wrongButSure) },
     { name: 'Missed', cell: (s) => String(s.missed), isBest: best((s) => s.missed, true) },
     { name: 'Extra', hint: 'not in your catalog', cell: (s) => String(s.extra) },
+    {
+      name: 'Overlapping outlines',
+      hint: `neighbours covering the same spot; lower is better (catalog now: ${r.referenceOverlapping})`,
+      cell: (s) => String(s.overlapping),
+      isBest: best((s) => s.overlapping, true),
+    },
     { name: 'Sure of it', hint: 'read with high confidence', cell: (s) => pct(s.high, s.spines) },
     { name: 'Cost', cell: (s) => money(s.costUsd), isBest: best((s) => s.costUsd, true) },
     { name: 'Time', cell: (s) => `${s.seconds.toFixed(0)} s`, isBest: best((s) => s.seconds, true) },
@@ -245,6 +258,8 @@ function Results({ r, showAll, setShowAll }: { r: Result; showAll: boolean; setS
         </p>
       </section>
 
+      <Outlines r={r} />
+
       <section className="card stack">
         <div className="row between">
           <h2>{showAll ? 'All spines' : 'Where they differ'}</h2>
@@ -277,5 +292,29 @@ function Results({ r, showAll, setShowAll }: { r: Result; showAll: boolean; setS
         </ul>
       </section>
     </>
+  );
+}
+
+/** Each run's outlines drawn on the photo, one run at a time, to judge how tight they are. */
+function Outlines({ r }: { r: Result }) {
+  const models = r.comparison.models;
+  const [shown, setShown] = useState(models[0]);
+  const boxes = r.outlines[shown] ?? [];
+  if (!r.photo || models.length === 0) return null;
+  return (
+    <section className="card stack">
+      <h2>Outlines</h2>
+      <div className="segmented tiny" role="group" aria-label="Whose outlines">
+        {models.map((m) => (
+          <button key={m} className={m === shown ? 'active' : ''} onClick={() => setShown(m)}>
+            {short(m)}
+          </button>
+        ))}
+      </div>
+      <PhotoHighlight photoId={r.photo.id} width={r.photo.width} height={r.photo.height} others={boxes.map((b) => b.bbox)} />
+      <p className="muted small">
+        {boxes.length} outline{boxes.length === 1 ? '' : 's'}. Pinch to zoom in. Good outlines sit on one spine each and meet their neighbours edge to edge.
+      </p>
+    </section>
   );
 }

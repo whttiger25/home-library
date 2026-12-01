@@ -86,6 +86,7 @@ check(!shelf1.some((i) => i.read_title === '' && i.match_state === 'not_book'), 
 console.log('review queue');
 let rq = await call('/review');
 check(rq.items.length === 4, `4 items to review (medium + unreadable on each shelf): ${rq.items.length}`);
+check(rq.items.some((i) => i.overlaps?.length > 0), `review cards name identified books whose outline overlaps: ${JSON.stringify(rq.items.map((i) => i.overlaps))}`);
 const medium = rq.items.find((i) => i.read_title === 'Thomas the Tank Engine');
 check(medium.candidates[0].source === 'claude', 'spine reading offered as a candidate');
 const acceptedThomas = await call(`/review/${medium.id}/resolve`, { method: 'POST', json: { action: 'accept', candidate: { ...medium.candidates[0], series: 'Thomas & Friends' } } });
@@ -147,6 +148,27 @@ check(cmp.rows.some((r) => r.answer === 'Matilda' && r.byModel['claude-haiku-5-5
 check((await call('/books')).books.length === catalogBefore, 'catalog unchanged by the comparison');
 check((await call(`/photos/${a.id}/comparisons`)).comparisons.length === 1, 'comparison listed for the photo');
 check((await call('/usage')).byPurpose.some((r) => r.purpose === 'compare'), 'comparison costs logged separately');
+
+console.log('tighter outlines');
+const { id: tightId } = await call(`/photos/${a.id}/compare`, { method: 'POST', json: { models: ['claude-opus-5-5', 'claude-opus-5-5+tight'] } });
+let tc;
+for (let i = 0; i < 60; i++) {
+  tc = await call(`/comparisons/${tightId}`);
+  if (tc.comparison.status === 'done') break;
+  await sleep(500);
+}
+const ts = Object.fromEntries(tc.scores.map((s) => [s.model, s]));
+check(tc.comparison.status === 'done' && ts['claude-opus-5-5+tight'], 'compared Opus with and without the tighter-outline instructions');
+check(ts['claude-opus-5-5'].overlapping > 0 && ts['claude-opus-5-5+tight'].overlapping === 0, `overlapping outlines: standard ${ts['claude-opus-5-5'].overlapping}, tight ${ts['claude-opus-5-5+tight'].overlapping}`);
+check(ts['claude-opus-5-5+tight'].correct === ts['claude-opus-5-5'].correct, 'same titles read either way');
+check(tc.referenceOverlapping > 0 && tc.outlines['claude-opus-5-5+tight'].length > 0, `outlines returned; catalog now has ${tc.referenceOverlapping} overlapping`);
+const badRequest = async (path, json, method = 'POST') => call(path, { method, json }).then(() => false, (e) => / 400 /.test(String(e)));
+check(await badRequest(`/photos/${a.id}/compare`, { models: ['claude-opus-5-5+loose'] }), 'unknown spine instructions refused in comparisons');
+check(await badRequest('/settings', { spine_prompt: 'loose' }, 'PUT'), 'unknown spine instructions refused in Settings');
+await call('/settings', { method: 'PUT', json: { spine_prompt: 'tight' } });
+check((await call('/me')).spine_prompt === 'tight', 'scanning can be switched to tighter outlines');
+await call('/settings', { method: 'PUT', json: { spine_prompt: 'standard' } });
+check((await call('/me')).spine_prompt === 'standard', 'and back');
 
 console.log('rescan shelf 1 only (no duplicates, notes kept)');
 const b = await scanPhoto("Bookcase #1 Hannah's room, shelf 1");

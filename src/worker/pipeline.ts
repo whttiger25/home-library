@@ -6,9 +6,9 @@ import { findOrCreateWork, linkPlacement, recomputePositions } from './books';
 import { copyCovers, kickCovers, searchCovers } from './covers';
 import { AiNotConfiguredError, BudgetExceededError, callClaude, callClaudeDetailed, imageBlock } from './claude';
 import type { Reading } from '../shared/compare';
-import { isModelId } from '../shared/models';
+import { isSpinePromptId, parseVariant, SPINE_PROMPT_SETTING } from '../shared/models';
 import { maybeFinishComparison } from './routes/compare';
-import { all, first, insertId, parseJson, run } from './db';
+import { all, first, getSetting, insertId, parseJson, run } from './db';
 import type { Env, Job } from './env';
 import { findCandidates, shouldAutoAccept } from './metadata';
 import { ClassifySchema, SpinesSchema, classifyPrompt, readShelfPrompt } from './prompts';
@@ -109,11 +109,12 @@ async function compareCrop(env: Env, runId: number, baseUrl: string): Promise<vo
        FROM comparison_runs cr JOIN photo_crops c ON c.id = cr.crop_id WHERE cr.id = ?`,
     runId,
   );
-  if (!r || r.status !== 'queued' || !isModelId(r.model)) return;
-  const prompt = readShelfPrompt(r.px_w, r.px_h);
+  const variant = r ? parseVariant(r.model) : null;
+  if (!r || r.status !== 'queued' || !variant) return;
+  const prompt = readShelfPrompt(r.px_w, r.px_h, variant.prompt);
   const res = await callClaudeDetailed(env, {
     purpose: 'read_shelf',
-    model: r.model,
+    model: variant.model,
     usageLabel: 'compare',
     schema: SpinesSchema,
     system: prompt.system,
@@ -152,7 +153,8 @@ async function readCrop(env: Env, cropId: number, baseUrl: string): Promise<void
   const photo = await first<{ id: number; bookcase_id: number; part: Part }>(env.DB, 'SELECT id, bookcase_id, part FROM photos WHERE id = ?', crop.photo_id);
   if (!photo) return;
 
-  const prompt = readShelfPrompt(crop.px_w, crop.px_h);
+  const version = await getSetting(env.DB, SPINE_PROMPT_SETTING);
+  const prompt = readShelfPrompt(crop.px_w, crop.px_h, isSpinePromptId(version) ? version : 'standard');
   const result = await callClaude(env, {
     purpose: 'read_shelf',
     schema: SpinesSchema,

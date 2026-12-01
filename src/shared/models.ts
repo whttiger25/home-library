@@ -31,3 +31,38 @@ export function isModelId(v: unknown): v is ModelId {
 export function supportsServerFallback(model: string): boolean {
   return model === 'claude-opus-5-5' || model === 'claude-sonnet-5-5';
 }
+
+// ---------- spine-reading instructions ----------
+// Two versions of the spine-reading prompt. "tight" asks for outlines round the visible spine
+// only and not to list a book's own cover as another book. Scanning uses the one chosen in
+// Settings (standard until switched); the comparison tool can run both side by side.
+
+export const SPINE_PROMPTS = [
+  { id: 'standard', label: 'Standard', short: '' },
+  { id: 'tight', label: 'Tighter outlines', short: 'tight' },
+] as const;
+export type SpinePromptId = (typeof SPINE_PROMPTS)[number]['id'];
+export const SPINE_PROMPT_SETTING = 'spine_prompt';
+
+export function isSpinePromptId(v: unknown): v is SpinePromptId {
+  return v === 'standard' || v === 'tight';
+}
+
+/** A comparison entry: a model, optionally with the tighter-outline instructions ("claude-opus-5-5+tight"). */
+export function variantKey(model: ModelId, prompt: SpinePromptId = 'standard'): string {
+  return prompt === 'standard' ? model : `${model}+${prompt}`;
+}
+
+export function parseVariant(v: string): { model: ModelId; prompt: SpinePromptId } | null {
+  const [model, prompt = 'standard', ...rest] = v.split('+');
+  if (rest.length || !isModelId(model) || !isSpinePromptId(prompt)) return null;
+  return { model, prompt };
+}
+
+export function variantLabel(v: string, short = false): string {
+  const p = parseVariant(v);
+  if (!p) return v;
+  const m = MODELS.find((x) => x.id === p.model)!.label;
+  const name = short ? m.replace(/ [0-9.]+$/, '') : m;
+  return p.prompt === 'standard' ? name : `${name} · ${short ? 'tight' : 'tighter outlines'}`;
+}

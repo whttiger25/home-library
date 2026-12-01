@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { ZodError } from 'zod';
 import { SESSION_COOKIE, SESSION_DAYS, checkImageSignature, checkSessionToken, makeSessionToken, passwordMatches, viewerMayRequest, type Role } from './auth';
-import { TASKS, isModelId, settingKeyForTask } from '../shared/models';
+import { SPINE_PROMPT_SETTING, TASKS, isModelId, isSpinePromptId, settingKeyForTask } from '../shared/models';
 import { AiNotConfiguredError, BudgetExceededError, ClaudeOutputError, getBudget, getTaskModels } from './claude';
 import { all, getSetting, run, setSetting } from './db';
 import type { Env, Job } from './env';
@@ -99,6 +99,7 @@ app.get('/me', async (c) => {
     ai_configured: Boolean(c.env.ANTHROPIC_API_KEY),
     budget,
     models: await getTaskModels(c.env),
+    spine_prompt: isSpinePromptId(await getSetting(c.env.DB, SPINE_PROMPT_SETTING)) ? await getSetting(c.env.DB, SPINE_PROMPT_SETTING) : 'standard',
     backup: await backupStatus(c.env),
   });
 });
@@ -167,7 +168,11 @@ app.get('/usage', async (c) => {
 });
 
 app.put('/settings', async (c) => {
-  const body = (await c.req.json()) as { monthly_alert_usd?: number; monthly_cap_usd?: number; models?: Record<string, string> };
+  const body = (await c.req.json()) as { monthly_alert_usd?: number; monthly_cap_usd?: number; models?: Record<string, string>; spine_prompt?: string };
+  if (body.spine_prompt !== undefined) {
+    if (!isSpinePromptId(body.spine_prompt)) return c.json({ error: `Unknown spine instructions: ${body.spine_prompt}` }, 400);
+    await setSetting(c.env.DB, SPINE_PROMPT_SETTING, body.spine_prompt);
+  }
   for (const [task, model] of Object.entries(body.models ?? {})) {
     const t = TASKS.find((x) => x.id === task);
     if (!t || !isModelId(model)) return c.json({ error: `Unknown task or model: ${task} = ${model}` }, 400);

@@ -1,6 +1,8 @@
 // Review queue and the fallbacks (cover photo, barcode, ISBN) used by review and manual add.
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { OVERLAP_LIMIT, sideOverlap } from '../../shared/compare';
+import type { Rect } from '../../shared/geometry';
 import { cleanIsbn } from '../../shared/text';
 import type { Candidate } from '../../shared/types';
 import { findOrCreateWork, linkPlacement, recomputePositions } from '../books';
@@ -36,7 +38,7 @@ review.get('/review', async (c) => {
   const rows = await all<Record<string, unknown> & { candidates: string; bbox: string | null; authors?: string }>(
     c.env.DB,
     `SELECT ri.id, ri.reason, ri.candidates, ri.state, ri.created_at, ri.placement_id,
-            p.bbox, p.read_title, p.read_author, p.spine_text, p.confidence, p.read_language, p.photo_id,
+            p.bbox, p.read_title, p.read_author, p.spine_text, p.confidence, p.read_language, p.photo_id, p.shelf_id,
             ph.width AS photo_w, ph.height AS photo_h,
             pc.key AS crop_key, pc.x AS crop_x, pc.y AS crop_y, pc.w AS crop_w, pc.h AS crop_h, pc.px_w AS crop_px_w, pc.px_h AS crop_px_h,
             s.idx AS shelf, b.id AS bookcase_id, b.name AS bookcase, r.name AS room
@@ -49,11 +51,32 @@ review.get('/review', async (c) => {
     state,
   );
   const counts = await all<{ state: string; n: number }>(c.env.DB, "SELECT state, COUNT(*) AS n FROM review_items WHERE state != 'resolved' GROUP BY state");
+
+  // Identified books whose outline mostly covers the same spot as an item's: the item may be part
+  // of that book (e.g. its cover, seen beside its spine) rather than a book of its own.
+  const photoIds = [...new Set(rows.map((r) => r.photo_id).filter((x): x is number => typeof x === 'number'))];
+  const neighbours = photoIds.length
+    ? await all<{ id: number; photo_id: number; shelf_id: number; bbox: string; title: string }>(
+        c.env.DB,
+        `SELECT p.id, p.photo_id, p.shelf_id, p.bbox, w.title FROM placements p JOIN copies cp ON cp.id = p.copy_id JOIN works w ON w.id = cp.work_id
+          WHERE p.current = 1 AND p.match_state = 'matched' AND p.bbox IS NOT NULL AND p.photo_id IN (${photoIds.map(() => '?').join(',')})`,
+        ...photoIds,
+      )
+    : [];
+  const overlapsFor = (r: (typeof rows)[number]): string[] => {
+    const box = parseJson<Rect | null>(r.bbox, null);
+    if (!box) return [];
+    return neighbours
+      .filter((n) => n.photo_id === r.photo_id && n.shelf_id === r.shelf_id && n.id !== r.placement_id)
+      .filter((n) => sideOverlap(box, JSON.parse(n.bbox) as Rect) > OVERLAP_LIMIT)
+      .map((n) => n.title);
+  };
   return c.json({
     items: rows.map(({ crop_key, crop_x, crop_y, crop_w, crop_h, crop_px_w, crop_px_h, ...r }) => ({
       ...r,
       candidates: parseJson<Candidate[]>(r.candidates, []),
       bbox: parseJson(r.bbox, null),
+      overlaps: overlapsFor(r),
       crop: crop_key ? { key: crop_key, x: crop_x, y: crop_y, w: crop_w, h: crop_h, px_w: crop_px_w, px_h: crop_px_h } : null,
     })),
     counts: Object.fromEntries(counts.map((x) => [x.state, x.n])),

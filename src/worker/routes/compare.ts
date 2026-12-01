@@ -2,9 +2,9 @@
 // then score each against the reviewed catalog. Never changes the catalog.
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { scoreComparison, type Reading, type Reference } from '../../shared/compare';
+import { countOverlapping, scoreComparison, type Reading, type Reference } from '../../shared/compare';
 import { costUsd } from '../../shared/cost';
-import { MODEL_IDS, type ModelId } from '../../shared/models';
+import { MODEL_IDS, parseVariant, type ModelId } from '../../shared/models';
 import { all, first, insertId, parseJson, run } from '../db';
 import type { Env } from '../env';
 
@@ -37,7 +37,10 @@ compare.get('/photos/:id/compare/estimate', async (c) => {
 
 compare.post('/photos/:id/compare', async (c) => {
   const id = Number(c.req.param('id'));
-  const { models } = z.object({ models: z.array(z.enum(MODEL_IDS)).min(1).max(3) }).parse(await c.req.json());
+  // Each entry is a model, optionally with the tighter-outline instructions: "claude-opus-5-5+tight".
+  const { models } = z
+    .object({ models: z.array(z.string().refine((v) => parseVariant(v) !== null, 'unknown model')).min(1).max(6) })
+    .parse(await c.req.json());
   const photo = await first<{ status: string }>(c.env.DB, 'SELECT status FROM photos WHERE id = ?', id);
   if (!photo) return c.json({ error: 'not found' }, 404);
   if (photo.status !== 'ready') return c.json({ error: 'Wait until this photo has finished processing.' }, 409);
@@ -90,7 +93,7 @@ compare.get('/comparisons/:id', async (c) => {
   const id = Number(c.req.param('id'));
   const cmp = await first<{ id: number; photo_id: number; models: string; status: string; created_at: string }>(db, 'SELECT * FROM comparisons WHERE id = ?', id);
   if (!cmp) return c.json({ error: 'not found' }, 404);
-  const models = parseJson<ModelId[]>(cmp.models, []);
+  const models = parseJson<string[]>(cmp.models, []);
   const runs = await all<{ model: string; status: string; spines: string | null; cost_usd: number | null; ms: number | null; error: string | null }>(
     db,
     'SELECT model, status, spines, cost_usd, ms, error FROM comparison_runs WHERE comparison_id = ?',
@@ -128,6 +131,9 @@ compare.get('/comparisons/:id', async (c) => {
     photo,
     progress: perModel.map(({ model, done, total, failed }) => ({ model, done, total, failed })),
     unresolved: refs.filter((r) => !r.title).length,
+    // For judging outlines: each run's boxes, and how many overlap in the catalog as it stands.
+    outlines: Object.fromEntries(perModel.map((m) => [m.model, m.readings.filter((x) => x.is_book).map((x) => ({ shelf: x.shelf, bbox: x.bbox }))])),
+    referenceOverlapping: countOverlapping(refs.map((r) => ({ ...r, is_book: true }))),
     ...result,
   });
 });

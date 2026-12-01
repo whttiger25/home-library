@@ -22,6 +22,7 @@ export interface Me {
   models: Record<TaskId, ModelId>;
   budget: { spent: number; alert: number; cap: number };
   backup?: { last_at: string | null; key: string | null; stale: boolean };
+  spine_prompt?: 'standard' | 'tight';
 }
 
 export function App() {

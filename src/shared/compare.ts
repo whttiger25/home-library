@@ -43,6 +43,7 @@ export interface ModelScore {
   wrongButSure: number; // wrong with high confidence: the costly kind, would be added without review
   missed: number; // known spines the model didn't report at all
   extra: number; // spines the model reported that line up with nothing in the catalog
+  overlapping: number; // neighbouring outlines that mostly cover the same spot (loose or doubled outlines)
   costUsd: number;
   seconds: number;
 }
@@ -50,6 +51,27 @@ export interface ModelScore {
 export const CORRECT_SIMILARITY = 0.8;
 
 const cx = (r: Rect) => r.x + r.w / 2;
+
+/** How much of the narrower box two boxes share, side to side: 0 = apart or just touching, 1 = one inside the other. */
+export function sideOverlap(a: Rect, b: Rect): number {
+  const shared = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  return shared <= 0 ? 0 : shared / Math.min(a.w, b.w);
+}
+
+/** Outlines that mostly cover the same spot as a neighbour's: shared width over half the narrower one. */
+export const OVERLAP_LIMIT = 0.5;
+
+/** Neighbouring pairs of book outlines on the same shelf that overlap by more than OVERLAP_LIMIT. */
+export function countOverlapping(readings: { shelf: number; bbox: Rect; is_book: boolean }[]): number {
+  let n = 0;
+  const shelves = new Map<number, Rect[]>();
+  for (const r of readings) if (r.is_book) shelves.set(r.shelf, [...(shelves.get(r.shelf) ?? []), r.bbox]);
+  for (const boxes of shelves.values()) {
+    boxes.sort((a, b) => cx(a) - cx(b));
+    for (let i = 1; i < boxes.length; i++) if (sideOverlap(boxes[i - 1], boxes[i]) > OVERLAP_LIMIT) n++;
+  }
+  return n;
+}
 
 /** Greedy one-to-one matching of readings to reference spines on the same shelf, nearest center first. */
 function align(refs: Reference[], readings: Reading[]): Map<number, number> {
@@ -88,6 +110,7 @@ export function scoreComparison(
       spines: run.readings.filter((x) => x.is_book).length,
       high: run.readings.filter((x) => x.is_book && x.confidence === 'high').length,
       known: 0, correct: 0, wrong: 0, wrongButSure: 0, missed: 0, extra: 0,
+      overlapping: countOverlapping(run.readings),
       costUsd: run.costUsd,
       seconds: run.ms / 1000,
     };

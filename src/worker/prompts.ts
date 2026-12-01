@@ -1,6 +1,7 @@
 // Prompts and output schemas for each Claude task.
 import { z } from 'zod';
 import { AGE_BAND_IDS, SIZE_CLASSES } from '../shared/types';
+import type { SpinePromptId } from '../shared/models';
 
 const HOUSEHOLD = `This app catalogs one family's home library: roughly 500-2,000 books, many of them children's books, including 100-200 Spanish-language children's books from Spain. Read Spanish text exactly as printed; never translate titles.`;
 
@@ -76,10 +77,22 @@ export const SpinesSchema = z.object({
     .describe('every spine on this shelf, ordered left to right'),
 });
 
-export function readShelfPrompt(width: number, height: number) {
+/**
+ * Extra instructions for tighter outlines (Settings › AI models › Spine outlines). Added because
+ * outlines on crowded shelves often spread over the neighbouring book, and a book's own cover,
+ * visible beside its spine when it leans, was sometimes listed as a second book.
+ */
+const TIGHT_OUTLINES = `
+Outlines matter: they are drawn on the photo to show where each book is, and tapped to select it.
+- Box only the visible part of each spine, from its left edge to its right edge as seen. Do not include the neighbouring books, their covers, or the space above the books.
+- A spine partly hidden behind another book: box only the sliver you can see, even if it is very thin.
+- Neighbouring spines share an edge; their boxes should touch, not overlap. Two boxes covering mostly the same area means one of them is wrong.
+- When a book leans or is turned, part of its own front or back cover may show next to its spine. That is the same book: include it neither as a separate item nor in the spine's box. Only list an item when you can see its own spine (or, for a book standing behind the row with its cover facing out, its cover; then say so in notes).`;
+
+export function readShelfPrompt(width: number, height: number, version: SpinePromptId = 'standard') {
   return {
     system: `You read book spines from a photo of one bookshelf row. ${HOUSEHOLD}
-List every item standing on the shelf from left to right, including thin picture books and items cut off at the left or right edge of the image. Give each a tight bounding box in pixel coordinates of this image. Spine text is often vertical; read it in whichever direction it runs.
+List every item standing on the shelf from left to right, including thin picture books and items cut off at the left or right edge of the image. Give each a tight bounding box in pixel coordinates of this image. Spine text is often vertical; read it in whichever direction it runs.${version === 'tight' ? TIGHT_OUTLINES : ''}
 Only mark confidence "high" when the title is clearly legible and you are sure of it. If a spine has no legible text, still list it with an empty title, confidence "low" and a note. Use your knowledge of well-known children's books and series to complete partially visible titles, but lower the confidence when you do.`,
     text: `This shelf image is ${width} x ${height} pixels.`,
   };

@@ -34,3 +34,54 @@ describe('scoreComparison', () => {
     expect(scores[0]).toMatchObject({ correct: 0, missed: 1, extra: 2 });
   });
 });
+
+import { countOverlapping, sideOverlap } from '../src/shared/compare';
+import { parseVariant, variantKey, variantLabel } from '../src/shared/models';
+import { readShelfPrompt } from '../src/worker/prompts';
+
+describe('overlapping outlines', () => {
+  // Real outlines from the Closet Bookcase, shelf 2 (fractions of the photo width).
+  const fables = { x: 0.0542, y: 0.47, w: 0.0508, h: 0.48 }; // a thin spine mostly hidden, outlined far too wide
+  const justSo = { x: 0.0603, y: 0.47, w: 0.0709, h: 0.48 };
+  const justSoCover = { x: 0.0787, y: 0.4, w: 0.1313, h: 0.2 }; // Just So Stories' own cover, listed as another book
+  const somethingBig = { x: 0.0935, y: 0.5, w: 0.0761, h: 0.45 };
+  const tightFables = { x: 0.0542, y: 0.47, w: 0.006, h: 0.48 }; // what a tight outline would be: just the visible sliver
+  const tightJustSo = { x: 0.0602, y: 0.47, w: 0.0333, h: 0.48 };
+
+  it('measures how much of the narrower outline two outlines share', () => {
+    expect(sideOverlap(fables, justSo)).toBeGreaterThan(0.8);
+    expect(sideOverlap(tightFables, tightJustSo)).toBe(0); // touching, not overlapping
+    expect(sideOverlap({ x: 0, y: 0, w: 0.1, h: 1 }, { x: 0.2, y: 0, w: 0.1, h: 1 })).toBe(0);
+  });
+
+  it('counts the loose outlines from that shelf, and none for tight ones', () => {
+    const shelf = (bbox: { x: number; y: number; w: number; h: number }) => ({ shelf: 2, bbox, is_book: true });
+    expect(countOverlapping([fables, justSo, justSoCover, somethingBig].map(shelf))).toBe(3);
+    expect(countOverlapping([tightFables, tightJustSo, { x: 0.0935, y: 0.5, w: 0.03, h: 0.45 }].map(shelf))).toBe(0);
+    // Different shelves never count against each other; non-books are ignored.
+    expect(countOverlapping([{ shelf: 1, bbox: fables, is_book: true }, { shelf: 2, bbox: justSo, is_book: true }])).toBe(0);
+    expect(countOverlapping([shelf(fables), { shelf: 2, bbox: justSo, is_book: false }])).toBe(0);
+  });
+});
+
+describe('spine instructions in comparisons', () => {
+  it('names a model with or without the tighter-outline instructions', () => {
+    expect(variantKey('claude-opus-5-5')).toBe('claude-opus-5-5');
+    expect(variantKey('claude-opus-5-5', 'tight')).toBe('claude-opus-5-5+tight');
+    expect(parseVariant('claude-haiku-5-5+tight')).toEqual({ model: 'claude-haiku-5-5', prompt: 'tight' });
+    expect(parseVariant('claude-opus-5-5')).toEqual({ model: 'claude-opus-5-5', prompt: 'standard' });
+    expect(parseVariant('gpt-9+tight')).toBe(null);
+    expect(parseVariant('claude-opus-5-5+loose')).toBe(null);
+    expect(variantLabel('claude-opus-5-5+tight')).toBe('Opus 5.5 · tighter outlines');
+    expect(variantLabel('claude-sonnet-5-5', true)).toBe('Sonnet');
+  });
+
+  it('leaves the standard instructions exactly as they were, and adds the outline rules only when asked', () => {
+    const standard = readShelfPrompt(2000, 1500).system;
+    const tight = readShelfPrompt(2000, 1500, 'tight').system;
+    expect(standard).not.toMatch(/Outlines matter/);
+    expect(tight.startsWith(standard.slice(0, standard.indexOf('\nOnly mark confidence')))).toBe(true);
+    expect(tight).toMatch(/visible part of each spine/);
+    expect(tight).toMatch(/own front or back cover/);
+  });
+});

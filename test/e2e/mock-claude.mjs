@@ -39,7 +39,16 @@ function reply(body) {
   }
   if (system.includes('read book spines')) {
     const w = W / 6;
-    const spine = (i, o) => ({ x: i * w + 5, y: 0.05 * H, w: w - 10, h: 0.9 * H, is_book: true, series: '', language: 'en', notes: '', ...o });
+    // Like the real thing: with the standard instructions, outlines spill over the neighbours;
+    // with the tighter-outline instructions they sit on one spine each.
+    const loose = !system.includes('Outlines matter');
+    const spine = (i, o) => ({
+      x: loose ? Math.max(0, i * w - 0.6 * w) : i * w + 5, // loose: each outline covers over half of each neighbour
+      y: 0.05 * H,
+      w: loose ? 2.2 * w : w - 10,
+      h: 0.9 * H,
+      is_book: true, series: '', language: 'en', notes: '', ...o,
+    });
     // Split-shelf tests: crops 1777 px wide are a left part, 1778 px a right part; they share two books.
     if (W === 1777 || W === 1778) {
       const titles = W === 1777 ? ['Matilda', 'The BFG', 'The Twits', 'Wonder', 'Holes'] : ['Wonder', 'Holes', 'Coraline', 'Stig of the Dump'];
