@@ -1,0 +1,28 @@
+# Runs the type check, tests and production build on every push and pull request, so a broken
+# change shows up here (as a red ✗ on the commit, and an email from GitHub) rather than only as a
+# failed Cloudflare deploy. Cloudflare Workers Builds deploys main on its own; this doesn't
+# deploy anything and needs no secrets.
+name: Checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22 # the cover tests use Node's built-in SQLite
+          cache: npm
+      - run: npm ci
+      - name: Type check and build (tsc -b, then vite build)
+        run: npm run build
+      - name: Unit tests
+        run: npm test

@@ -21,6 +21,7 @@ export interface Me {
   ai_configured: boolean;
   models: Record<TaskId, ModelId>;
   budget: { spent: number; alert: number; cap: number };
+  backup?: { last_at: string | null; key: string | null; stale: boolean };
 }
 
 export function App() {
@@ -62,6 +63,13 @@ export function App() {
         {me.ai_configured && overAlert && (
           <div className={`banner ${me.budget.spent >= me.budget.cap ? 'error' : 'warn'}`}>
             AI spend this month: ${me.budget.spent.toFixed(2)} of ${me.budget.cap.toFixed(2)} cap.
+          </div>
+        )}
+        {!readOnly && me.backup?.stale && (
+          <div className={`banner ${me.backup.last_at ? 'warn' : 'info'}`}>
+            {me.backup.last_at
+              ? `No backup since ${new Date(me.backup.last_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}: the weekly backup may have stopped. Settings › Back up now.`
+              : 'No backup of the catalog yet. Settings › Back up now (the weekly one runs on Sundays).'}
           </div>
         )}
         <main>

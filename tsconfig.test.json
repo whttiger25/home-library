@@ -9,6 +9,7 @@
   },
   "include": [
     "test/covers.test.ts",
+    "test/config.test.ts",
     "src/worker",
     "src/shared"
   ]

@@ -24,7 +24,7 @@ All three phases of the PRD are built: 1 (Catalog), 2 (Search & locate) and 3 (R
 - **Models per task:** Settings › AI models picks Opus 5.5, Sonnet 5.5 or Haiku 5.5 for each job (reading spines, finding shelves, cover photos, classifying, understanding descriptions, Ask, reorganisation plans). Changes apply immediately, no redeploy.
 - **Model comparison:** on any finished photo (Bookcase › Photos › Compare models), re-read its shelves with Opus, Sonnet and Haiku side by side. Each is scored against your reviewed catalog (correct, confidently wrong, missed, cost, time), with the spines where they disagree. The catalog is not changed; costs show up as "Model comparison" in Settings. Earlier runs can be reopened from **Settings › Model comparisons**.
 - **Costs:** every Claude call is logged with its cost and model. Settings shows spend this month, with an alert level and a hard cap ($5 / $10 by default).
-- **Backups:** a weekly scheduled job saves the whole catalog as JSON in R2 (last 8 kept). D1 Time Travel can also restore the database to any point in the last 7 days.
+- **Backups:** a weekly scheduled job saves the whole catalog as JSON in R2 (last 8 kept). Settings shows when the last backup was made and has **Back up now**; if there's been none for 8 days, a banner says the weekly backup may have stopped. D1 Time Travel can also restore the database to any point in the last 7 days.
 
 ## What Phase 2 adds
 
@@ -168,7 +168,9 @@ npm test                              # unit tests: geometry, matching, lookups 
 npm run typecheck
 ```
 
-`test/covers.test.ts` runs the cover code against a real SQLite database (Node's built-in `node:sqlite`, loaded with the app's migrations) with fake R2, queue and book-database servers. It's type-checked with its own `tsconfig.test.json` (Worker types plus Node's), so the Worker code itself can't accidentally use Node-only features.
+Every push also runs the build (type check included) and the unit tests on GitHub (`.github/workflows/checks.yml`), so a broken change shows as a red ✗ on the commit, with an email from GitHub, instead of only as a failed Cloudflare deploy. It doesn't deploy anything; Cloudflare Workers Builds still deploys `main` itself. `test/config.test.ts` checks `wrangler.jsonc` the way Cloudflare will at deploy time: the weekly schedule must be a valid Cloudflare cron (day-of-week 1–7 or SUN–SAT, not 0), the database ID must be real, and migrations numbered in order.
+
+`test/covers.test.ts` runs the cover code against a real SQLite database (Node's built-in `node:sqlite`, loaded with the app's migrations) with fake R2, queue and book-database servers. It (and `config.test.ts`) is type-checked with its own `tsconfig.test.json` (Worker types plus Node's), so the Worker code itself can't accidentally use Node-only features.
 
 End-to-end test of the whole scan → review → catalog flow, without spending anything, using a stand-in for the Claude API:
 

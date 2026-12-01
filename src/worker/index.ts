@@ -4,7 +4,7 @@ import { ZodError } from 'zod';
 import { SESSION_COOKIE, SESSION_DAYS, checkImageSignature, checkSessionToken, makeSessionToken, passwordMatches, viewerMayRequest, type Role } from './auth';
 import { TASKS, isModelId, settingKeyForTask } from '../shared/models';
 import { AiNotConfiguredError, BudgetExceededError, ClaudeOutputError, getBudget, getTaskModels } from './claude';
-import { all, run, setSetting } from './db';
+import { all, getSetting, run, setSetting } from './db';
 import type { Env, Job } from './env';
 import { coverStatus, coverUpkeep, kickCovers, markBlank, researchMissingCovers } from './covers';
 import { setGoogleBooksKey } from './metadata';
@@ -99,7 +99,14 @@ app.get('/me', async (c) => {
     ai_configured: Boolean(c.env.ANTHROPIC_API_KEY),
     budget,
     models: await getTaskModels(c.env),
+    backup: await backupStatus(c.env),
   });
+});
+
+/** Back up the catalog now (same as the weekly job), rather than waiting for Sunday. */
+app.post('/backup', async (c) => {
+  await backup(c.env);
+  return c.json(await backupStatus(c.env));
 });
 
 /** Photos, crops and covers for the app (session-protected). */
@@ -199,7 +206,21 @@ export async function backup(env: Env): Promise<string> {
   const listed = await env.PHOTOS.list({ prefix: 'backups/' });
   const old = listed.objects.map((o) => o.key).sort().slice(0, -BACKUPS_KEPT);
   if (old.length) await env.PHOTOS.delete(old);
+  // Recorded so the app can warn when backups stop (e.g. the weekly schedule was dropped).
+  await setSetting(env.DB, 'last_backup_at', new Date().toISOString());
+  await setSetting(env.DB, 'last_backup_key', key);
   return key;
+}
+
+/** A backup is overdue after 8 days: the weekly job plus a day's grace. */
+export const BACKUP_STALE_DAYS = 8;
+
+/** When the last backup was made (null if never), and whether that's too long ago. */
+export async function backupStatus(env: Env): Promise<{ last_at: string | null; key: string | null; stale: boolean }> {
+  const last = await getSetting(env.DB, 'last_backup_at');
+  const key = await getSetting(env.DB, 'last_backup_key');
+  const stale = !last || Date.now() - Date.parse(last) > BACKUP_STALE_DAYS * 24 * 3600 * 1000;
+  return { last_at: last, key, stale };
 }
 
 export default {

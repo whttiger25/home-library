@@ -25,6 +25,7 @@
     "test"
   ],
   "exclude": [
-    "test/covers.test.ts"
+    "test/covers.test.ts",
+    "test/config.test.ts"
   ]
 }

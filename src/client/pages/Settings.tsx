@@ -109,7 +109,7 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
             {u.counts.books} books · {u.counts.photos} photos · {u.counts.review} waiting for review
           </p>
         )}
-        <p className="muted small">The catalog is backed up weekly to Cloudflare R2 (last 8 weeks kept). Use Books › Export CSV for a copy any time.</p>
+        <BackupStatus me={me} onChange={onChange} />
         <button
           onClick={async () => {
             await api('/logout', { method: 'POST' });
@@ -325,6 +325,45 @@ function CoverCopies() {
         </button>
       )}
     </section>
+  );
+}
+
+/** When the catalog was last backed up, with a warning if it's overdue, and Back up now. */
+function BackupStatus({ me, onChange }: { me: Me; onChange: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const b = me.backup;
+  const when = b?.last_at
+    ? new Date(b.last_at).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+    : null;
+  return (
+    <div className="stack">
+      <p className={`small ${b?.stale ? 'warn-text' : ''}`}>
+        {when ? `Last backup: ${when}.` : 'No backup yet.'}
+        {b?.stale && when ? ' That’s over a week ago: the weekly backup may have stopped running.' : ''}
+      </p>
+      <p className="muted small">
+        The catalog is backed up every Sunday to Cloudflare R2 (last 8 kept). Use Find › Export CSV for a copy any time.
+      </p>
+      <button
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          setError(null);
+          try {
+            await api('/backup', { method: 'POST' });
+            onChange();
+          } catch (e) {
+            setError(e instanceof Error ? e.message : String(e));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {busy ? 'Backing up…' : 'Back up now'}
+      </button>
+      {error && <p className="error small">{error}</p>}
+    </div>
   );
 }
 
