@@ -92,7 +92,10 @@ check(medium.candidates[0].source === 'claude', 'spine reading offered as a cand
 const acceptedThomas = await call(`/review/${medium.id}/resolve`, { method: 'POST', json: { action: 'accept', candidate: { ...medium.candidates[0], series: 'Thomas & Friends' } } });
 check(acceptedThomas.has_cover === false && acceptedThomas.copy_id, 'accepting a book with no cover offers a cover photo');
 const blank = rq.items.find((i) => !i.read_title);
-await call(`/review/${blank.id}/resolve`, { method: 'POST', json: { action: 'deeper' } });
+check(rq.items.filter((i) => i.unreadable).length === 2 && blank.unreadable, 'unreadable spines flagged for the pull list');
+const firstPlain = rq.items.findIndex((i) => !i.overlaps?.length);
+check(rq.items.slice(firstPlain).every((i) => !i.overlaps?.length), 'likely-false cards (overlapping outlines) come first');
+check((await call('/review/deeper', { method: 'POST', json: { ids: [blank.id] } })).moved === 1, 'pull list moves unreadable spines to Deeper look');
 const cover = await call('/lookup/cover', { method: 'POST', body: img, headers: { 'Content-Type': 'image/jpeg' } });
 check(cover.candidates[0].title === 'The Gruffalo', 'cover photo identified');
 check(/^covers\/photo-[0-9a-f-]{36}\.jpg$/.test(cover.candidates[0].photo_cover ?? ''), 'cover photo kept as a possible cover');

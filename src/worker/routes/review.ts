@@ -38,7 +38,8 @@ review.get('/review', async (c) => {
   const rows = await all<Record<string, unknown> & { candidates: string; bbox: string | null; authors?: string }>(
     c.env.DB,
     `SELECT ri.id, ri.reason, ri.candidates, ri.state, ri.created_at, ri.placement_id,
-            p.bbox, p.read_title, p.read_author, p.spine_text, p.confidence, p.read_language, p.photo_id, p.shelf_id,
+            p.bbox, p.read_title, p.read_author, p.spine_text, p.confidence, p.read_language, p.read_notes, p.photo_id, p.shelf_id, p.position,
+            (SELECT MAX(x.position) FROM placements x WHERE x.shelf_id = p.shelf_id AND x.current = 1 AND x.match_state NOT IN ('not_book', 'duplicate')) AS shelf_total,
             ph.width AS photo_w, ph.height AS photo_h,
             pc.key AS crop_key, pc.x AS crop_x, pc.y AS crop_y, pc.w AS crop_w, pc.h AS crop_h, pc.px_w AS crop_px_w, pc.px_h AS crop_px_h,
             s.idx AS shelf, b.id AS bookcase_id, b.name AS bookcase, r.name AS room
@@ -72,15 +73,36 @@ review.get('/review', async (c) => {
       .map((n) => n.title);
   };
   return c.json({
-    items: rows.map(({ crop_key, crop_x, crop_y, crop_w, crop_h, crop_px_w, crop_px_h, ...r }) => ({
-      ...r,
-      candidates: parseJson<Candidate[]>(r.candidates, []),
-      bbox: parseJson(r.bbox, null),
-      overlaps: overlapsFor(r),
-      crop: crop_key ? { key: crop_key, x: crop_x, y: crop_y, w: crop_w, h: crop_h, px_w: crop_px_w, px_h: crop_px_h } : null,
-    })),
+    items: frontFirst(
+      rows.map(({ crop_key, crop_x, crop_y, crop_w, crop_h, crop_px_w, crop_px_h, ...r }) => ({
+        ...r,
+        candidates: parseJson<Candidate[]>(r.candidates, []),
+        bbox: parseJson(r.bbox, null),
+        overlaps: overlapsFor(r),
+        // No title at all: only pulling the book off the shelf will identify it.
+        unreadable: !String(r.read_title ?? '').trim(),
+        crop: crop_key ? { key: crop_key, x: crop_x, y: crop_y, w: crop_w, h: crop_h, px_w: crop_px_w, px_h: crop_px_h } : null,
+      })),
+    ),
     counts: Object.fromEntries(counts.map((x) => [x.state, x.n])),
   });
+});
+
+/**
+ * Likely false items first: an outline that mostly covers an identified book is usually part of
+ * that book (its cover beside its spine), cleared with one tap on Not a book. Otherwise shelf order.
+ */
+function frontFirst<T extends { overlaps: string[] }>(items: T[]): T[] {
+  return [...items.filter((i) => i.overlaps.length > 0), ...items.filter((i) => i.overlaps.length === 0)];
+}
+
+/** Move several unsure items to Deeper look at once (the pull list). */
+review.post('/review/deeper', async (c) => {
+  const { ids } = z.object({ ids: z.array(z.number().int()).min(1).max(200) }).parse(await c.req.json());
+  const r = await c.env.DB.prepare(`UPDATE review_items SET state = 'deeper' WHERE state = 'open' AND id IN (${ids.map(() => '?').join(',')})`)
+    .bind(...ids)
+    .run();
+  return c.json({ moved: r.meta.changes });
 });
 
 async function resolveItem(env: Env, itemId: number, resolution: string) {

@@ -8,6 +8,7 @@ import { api } from '../api';
 import { reloadCatalog } from '../catalog';
 import { CandidateList, FallbackPanel } from '../components/Lookup';
 import { CoverPhotoButton } from '../components/CoverPhoto';
+import { positionText } from '../../shared/text';
 import { SpineCrop, type CropSource } from '../components/Photo';
 
 interface Item {
@@ -22,6 +23,11 @@ interface Item {
   spine_text: string | null;
   /** Identified books whose outline mostly covers the same spot. */
   overlaps?: string[];
+  /** No title at all: only pulling the book off the shelf will identify it. */
+  unreadable?: boolean;
+  read_notes?: string | null;
+  position?: number | null;
+  shelf_total?: number | null;
   read_language: string | null;
   confidence: string;
   photo_id: number | null;
@@ -43,6 +49,7 @@ export function Review({ onChange }: { onChange: () => void }) {
   const [busy, setBusy] = useState(false);
   const [relook, setRelook] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pulling, setPulling] = useState(false);
   // After accepting a book that has no cover anywhere: offer a photo while it's in your hand.
   const [coverAsk, setCoverAsk] = useState<{ copyId: number; title: string } | null>(null);
   // Opened from a bookcase photo (/review?placement=…): start at that spine's card.
@@ -150,11 +157,44 @@ export function Review({ onChange }: { onChange: () => void }) {
       {tab === 'deeper' && (
         <p className="muted small">Pull these books off the shelf and identify each one by cover photo, barcode or ISBN. They’re in shelf order.</p>
       )}
+      {tab === 'open' && items && !pulling && (() => {
+        const unreadable = items.filter((i) => i.unreadable).length;
+        const likelyFalse = items.filter((i) => i.overlaps?.length).length;
+        return (
+          <>
+            {unreadable >= 2 && (
+              <div className="card row between pull-card">
+                <span className="small">
+                  <strong>{unreadable} spines</strong> couldn’t be read at all. Take them off the shelves in one go, then identify them in Deeper look.
+                </span>
+                <button onClick={() => setPulling(true)}>Pull list</button>
+              </div>
+            )}
+            {likelyFalse > 0 && index < likelyFalse && (
+              <p className="small muted">
+                The first {likelyFalse === 1 ? 'card looks' : `${likelyFalse} cards look`} like part of another book (see the note on the card). If so,{' '}
+                <strong>Not a book</strong> clears {likelyFalse === 1 ? 'it' : 'each'} in one tap.
+              </p>
+            )}
+          </>
+        );
+      })()}
+      {tab === 'open' && items && pulling && (
+        <PullList
+          items={items.filter((i) => i.unreadable)}
+          onClose={() => setPulling(false)}
+          onMoved={() => {
+            setPulling(false);
+            onChange();
+            pickTab('deeper');
+          }}
+        />
+      )}
 
       {!items && <p className="muted">Loading…</p>}
       {items && items.length === 0 && <div className="card">Nothing to review here. 🎉</div>}
 
-      {item && (
+      {item && !pulling && (
         <section className="card stack">
           <div className="row between small muted">
             <span>
@@ -239,5 +279,88 @@ export function Review({ onChange }: { onChange: () => void }) {
         </section>
       )}
     </div>
+  );
+}
+
+/**
+ * The unreadable spines as a checklist, grouped by bookcase and shelf in shelf order, so you can
+ * take them all off in one pass; then move them to Deeper look together.
+ */
+function PullList({ items, onClose, onMoved }: { items: Item[]; onClose: () => void; onMoved: () => void }) {
+  const [done, setDone] = useState<Set<number>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const sorted = [...items].sort(
+    (a, b) =>
+      a.room.localeCompare(b.room) || a.bookcase.localeCompare(b.bookcase) || a.shelf - b.shelf || (a.position ?? 1e9) - (b.position ?? 1e9),
+  );
+  const groups: { key: string; items: Item[] }[] = [];
+  for (const i of sorted) {
+    const key = `${i.room} › ${i.bookcase} › shelf ${i.shelf}`;
+    if (groups.at(-1)?.key === key) groups.at(-1)!.items.push(i);
+    else groups.push({ key, items: [i] });
+  }
+  const toggle = (id: number) => setDone((d) => {
+    const n = new Set(d);
+    if (n.has(id)) n.delete(id);
+    else n.add(id);
+    return n;
+  });
+  return (
+    <section className="card stack pull-list">
+      <div className="row between">
+        <h2>Pull list ({items.length})</h2>
+        <button className="link" onClick={onClose}>
+          Back to cards
+        </button>
+      </div>
+      <p className="muted small">
+        Spines nobody could read, in shelf order. Tick each one as you take it off. Then move them all to Deeper look and identify each by cover
+        photo, barcode or ISBN.
+      </p>
+      {groups.map((g) => (
+        <div key={g.key} className="stack">
+          <h3 className="section-label">{g.key}</h3>
+          <ul className="pull-items">
+            {g.items.map((i) => (
+              <li key={i.id} className={done.has(i.id) ? 'done' : ''}>
+                <label className="row">
+                  <input type="checkbox" checked={done.has(i.id)} onChange={() => toggle(i.id)} />
+                  {i.photo_id && i.bbox && i.photo_w && i.photo_h && (
+                    // Tapping the spine zooms in; it shouldn't also tick the box.
+                    <span onClick={(e) => e.preventDefault()}>
+                      <SpineCrop photoId={i.photo_id} width={i.photo_w} height={i.photo_h} box={i.bbox} crop={i.crop} maxHeight={90} caption={i.reason} />
+                    </span>
+                  )}
+                  <span className="stack grow">
+                    <strong>{positionText(i.position, i.shelf_total, 'long') || 'position unknown'}</strong>
+                    <span className="small muted">{i.read_notes || i.reason}</span>
+                    {i.spine_text && <span className="small muted">Spine text: {i.spine_text}</span>}
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+      <button
+        className="primary"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          setError(null);
+          try {
+            await api('/review/deeper', { method: 'POST', json: { ids: items.map((i) => i.id) } });
+            onMoved();
+          } catch (e) {
+            setError(e instanceof Error ? e.message : String(e));
+            setBusy(false);
+          }
+        }}
+      >
+        {busy ? 'Moving…' : `Move all ${items.length} to Deeper look`}
+      </button>
+      {error && <p className="error small">{error}</p>}
+    </section>
   );
 }
