@@ -1191,3 +1191,89 @@ details summary {
 .pull-items li.done strong {
   text-decoration: line-through;
 }
+
+/* Find's filter panel: a row per category, each opening a checklist */
+.filter-panel {
+  display: grid;
+  gap: 0;
+  padding-top: 4px;
+  padding-bottom: 8px;
+}
+.filter-cat + .filter-cat {
+  border-top: 1px solid var(--line);
+}
+.filter-row {
+  width: 100%;
+  border: none;
+  border-radius: 0;
+  background: none;
+  padding: 10px 2px;
+  display: flex;
+  gap: 10px;
+  justify-content: flex-start;
+}
+.filter-row > :first-child {
+  font-weight: 600;
+}
+.filter-summary {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.filter-row.on .filter-summary {
+  color: var(--accent);
+}
+.filter-choices {
+  display: grid;
+  gap: 2px;
+  padding: 0 2px 10px;
+}
+.filter-choices > .row {
+  gap: 16px;
+  padding-bottom: 4px;
+}
+.filter-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  cursor: pointer;
+}
+.filter-check input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+.filter-check > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.filter-check.strong > span:nth-child(2) {
+  font-weight: 600;
+}
+.filter-check.empty {
+  opacity: 0.45;
+  cursor: default;
+}
+.filter-count {
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+.filter-cases {
+  padding-left: 30px;
+}
+.filter-chips {
+  gap: 6px;
+}
+.filter-chips .chip-button {
+  background: var(--accent-soft);
+  border-color: transparent;
+  min-height: 32px;
+  padding: 4px 10px;
+}

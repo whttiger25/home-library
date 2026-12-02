@@ -10,18 +10,17 @@ import type { BookSummary, CatalogBook } from '../../shared/types';
 import { AGE_BANDS, languageName } from '../../shared/types';
 import { api } from '../api';
 import { useCatalog } from '../catalog';
+import { FilterChips, FilterPanel } from '../components/FilterPanel';
+import type { FilterKey } from '../filters';
+import { activeCount, applyFilters, choiceCounts, FILTER_KEYS, filterChoices, isMissing, parseFilters } from '../filters';
 
-const DAY = 86_400_000;
+export { isMissing };
+
 const parseDate = (s: string | null) => (s ? new Date(s.length <= 10 ? s : s.replace(' ', 'T') + 'Z') : null);
 
 export function shortDate(s: string | null): string {
   const d = parseDate(s);
   return d ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }) : '';
-}
-
-export function isMissing(b: CatalogBook): boolean {
-  const seen = parseDate(b.last_seen);
-  return !b.location && b.status === 'on_shelf' && !!seen && Date.now() - seen.getTime() > 30 * DAY;
 }
 
 /** Where a book is, in words: shelf location, who has it, or when it was last seen. */
@@ -35,50 +34,6 @@ export function locationText(b: Pick<BookSummary, 'location' | 'status'> & Parti
 }
 
 type Tab = 'search' | 'series' | 'authors' | 'ask';
-
-interface Filters {
-  room: string;
-  bookcase: string;
-  language: string;
-  age: string;
-  genre: string;
-  fiction: string;
-  read: string;
-  owner: string;
-  status: string;
-  author: string;
-  cover: string;
-}
-const FILTER_KEYS: (keyof Filters)[] = ['room', 'bookcase', 'language', 'age', 'genre', 'fiction', 'read', 'owner', 'status', 'author', 'cover'];
-
-function applyFilters(books: CatalogBook[], f: Filters): CatalogBook[] {
-  return books.filter((b) => {
-    if (f.room && String(b.location?.room_id ?? '') !== f.room) return false;
-    if (f.bookcase && String(b.location?.bookcase_id ?? '') !== f.bookcase) return false;
-    if (f.language && (b.language ?? '') !== f.language) return false;
-    if (f.age && (b.age_band ?? '') !== f.age) return false;
-    if (f.genre && (b.genre ?? '').toLowerCase() !== f.genre) return false;
-    if (f.fiction && String(b.fiction) !== f.fiction) return false;
-    if (f.read && (f.read === 'none' ? b.read_status : b.read_status !== f.read)) return false;
-    if (f.owner && (b.owner ?? '') !== f.owner) return false;
-    if (f.author && !b.authors.includes(f.author)) return false;
-    if (f.cover && (f.cover === 'missing') !== !b.cover_url) return false;
-    switch (f.status) {
-      case 'on_shelf':
-        return !!b.location && b.status === 'on_shelf';
-      case 'loaned':
-        return b.status === 'loaned';
-      case 'wishlist':
-        return b.wishlist;
-      case 'not_seen':
-        return !b.location && b.status === 'on_shelf';
-      case 'missing':
-        return isMissing(b) || b.status === 'missing';
-      default:
-        return true;
-    }
-  });
-}
 
 function sortBooks(books: CatalogBook[], sort: string): CatalogBook[] {
   const out = [...books];
@@ -100,6 +55,16 @@ export function Books() {
     else p.delete(k);
     setParams(p, { replace: true });
   };
+  // Several choices per category: one parameter each (?where=3&where=5). Takes every change at once,
+  // since the router does not chain several updates made in one go.
+  const setLists = (changes: Record<string, string[]>) => {
+    const p = new URLSearchParams(params);
+    for (const [k, vs] of Object.entries(changes)) {
+      p.delete(k);
+      for (const v of vs) p.append(k, v);
+    }
+    setParams(p, { replace: true });
+  };
 
   return (
     <div className="stack">
@@ -119,7 +84,7 @@ export function Books() {
         ))}
       </div>
       {!loaded && <p className="muted">Loading your catalog…</p>}
-      {loaded && tab === 'search' && <SearchTab books={books} review={review} params={params} setParam={setParam} />}
+      {loaded && tab === 'search' && <SearchTab books={books} review={review} params={params} setParam={setParam} setLists={setLists} />}
       {loaded && tab === 'series' && <SeriesTab books={books} />}
       {loaded && tab === 'authors' && <AuthorsTab books={books} onPick={(a) => setParams(new URLSearchParams({ author: a }), { replace: true })} />}
       {loaded && tab === 'ask' && <AskTab />}
@@ -129,13 +94,13 @@ export function Books() {
 
 // ---------------------------------------------------------------- search
 
-function SearchTab({ books, review, params, setParam }: { books: CatalogBook[]; review: number; params: URLSearchParams; setParam: (k: string, v: string) => void }) {
+function SearchTab({ books, review, params, setParam, setLists }: { books: CatalogBook[]; review: number; params: URLSearchParams; setParam: (k: string, v: string) => void; setLists: (changes: Record<string, string[]>) => void }) {
   const [view, setView] = useView();
   const q = params.get('q') ?? '';
   const sort = params.get('sort') ?? (q ? 'relevance' : 'title');
-  const filters = Object.fromEntries(FILTER_KEYS.map((k) => [k, params.get(k) ?? ''])) as unknown as Filters;
-  const active = FILTER_KEYS.filter((k) => filters[k]).length;
-  const [open, setOpen] = useState(active > 0);
+  const filters = useMemo(() => parseFilters(params, books), [params, books]);
+  const active = activeCount(filters);
+  const [open, setOpen] = useState(false);
   const [shown, setShown] = useState(100);
 
   const index = useMemo(
@@ -150,46 +115,24 @@ function SearchTab({ books, review, params, setParam }: { books: CatalogBook[]; 
     const allowed = new Set(filtered.map((b) => b.copy_id));
     const hits = search(index, q, 3000).filter((h) => allowed.has(h.id)).map((h) => byId.get(h.id)!);
     return sort === 'relevance' ? hits : sortBooks(hits, sort);
-  }, [books, index, byId, q, sort, ...FILTER_KEYS.map((k) => filters[k])]);
+  }, [books, index, byId, q, sort, filters]);
 
-  const opts = useMemo(() => {
-    const uniq = (xs: (string | null | undefined)[]) => [...new Set(xs.filter((x): x is string => !!x))].sort((a, b) => a.localeCompare(b));
-    const rooms = new Map<number, string>();
-    const cases = new Map<number, { name: string; room: number }>();
-    for (const b of books) {
-      if (b.location) {
-        rooms.set(b.location.room_id, b.location.room);
-        cases.set(b.location.bookcase_id, { name: b.location.bookcase, room: b.location.room_id });
-      }
-    }
-    return {
-      rooms: [...rooms.entries()].sort((a, b) => a[1].localeCompare(b[1])),
-      cases: [...cases.entries()].filter(([, c]) => !filters.room || String(c.room) === filters.room).sort((a, b) => a[1].name.localeCompare(b[1].name)),
-      languages: uniq(books.map((b) => b.language)),
-      genres: uniq(books.map((b) => b.genre?.toLowerCase())),
-      owners: uniq(books.map((b) => b.owner)),
-    };
-  }, [books, filters.room]);
-
-  const select = (key: keyof Filters, label: string, options: [string, string][]) => (
-    <label className="stack">
-      <span className="small">{label}</span>
-      <select value={filters[key]} onChange={(e) => setParam(key, e.target.value)}>
-        <option value="">Any</option>
-        {options.map(([v, l]) => (
-          <option key={v} value={v}>
-            {l}
-          </option>
-        ))}
-      </select>
-    </label>
+  const choices = useMemo(() => filterChoices(books, AGE_BANDS, languageName), [books]);
+  // Counts only matter while the panel is open.
+  const counts = useMemo(
+    () => (open ? new Map(FILTER_KEYS.map((k) => [k, choiceCounts(books, filters, k, choices[k].map((c) => c.value))])) : null),
+    [open, books, filters, choices],
   );
+
+  // Older links' ?room= / ?bookcase= are folded into Where, so they go when Where changes.
+  const set = (key: FilterKey, values: string[]) => setLists(key === 'where' ? { where: values, room: [], bookcase: [] } : { [key]: values });
+  const clearAll = () => setLists({ ...Object.fromEntries(FILTER_KEYS.map((k) => [k, []])), room: [], bookcase: [] });
 
   return (
     <>
       <input type="search" placeholder="Search title, author, series, tags, notes…" value={q} onChange={(e) => setParam('q', e.target.value)} autoComplete="off" />
       <div className="row wrap between">
-        <button onClick={() => setOpen(!open)}>
+        <button onClick={() => setOpen(!open)} aria-expanded={open}>
           Filters{active ? ` (${active})` : ''} {open ? '▴' : '▾'}
         </button>
         <div className="row">
@@ -210,39 +153,8 @@ function SearchTab({ books, review, params, setParam }: { books: CatalogBook[]; 
         </select>
         </div>
       </div>
-      {open && (
-        <div className="card filters">
-          {select('room', 'Room', opts.rooms.map(([id, n]) => [String(id), n]))}
-          {select('bookcase', 'Bookcase', opts.cases.map(([id, c]) => [String(id), c.name]))}
-          {select('language', 'Language', opts.languages.map((l) => [l, languageName(l)]))}
-          {select('age', 'Age', AGE_BANDS.map((a) => [a.id, a.label]))}
-          {select('genre', 'Genre', opts.genres.map((g) => [g, g]))}
-          {select('fiction', 'Fiction', [['true', 'Fiction'], ['false', 'Nonfiction']])}
-          {select('read', 'Read', [['read', 'Read'], ['reading', 'Reading'], ['unread', 'Unread'], ['none', 'Not set']])}
-          {opts.owners.length > 0 && select('owner', 'Owner', opts.owners.map((o) => [o, o]))}
-          {select('status', 'Status', [
-            ['on_shelf', 'On a shelf'],
-            ['loaned', 'Loaned out'],
-            ['wishlist', 'Wishlist'],
-            ['not_seen', 'Not seen in latest photo'],
-            ['missing', 'Missing (30+ days)'],
-          ])}
-          {select('cover', 'Cover', [
-            ['missing', 'No cover'],
-            ['has', 'Has a cover'],
-          ])}
-          {filters.author && (
-            <button onClick={() => setParam('author', '')}>
-              Author: {filters.author} ✕
-            </button>
-          )}
-          {active > 0 && (
-            <button className="link" onClick={() => FILTER_KEYS.forEach((k) => setParam(k, ''))}>
-              Clear filters
-            </button>
-          )}
-        </div>
-      )}
+      {open && counts && <FilterPanel filters={filters} choices={choices} counts={counts} set={set} clearAll={clearAll} />}
+      {active > 0 && <FilterChips filters={filters} choices={choices} set={set} clearAll={clearAll} />}
       <div className="row between small muted">
         <span>
           {results.length} book{results.length === 1 ? '' : 's'}
@@ -257,13 +169,13 @@ function SearchTab({ books, review, params, setParam }: { books: CatalogBook[]; 
           <a href="/api/export.csv">Export CSV</a>
         </span>
       </div>
-      {filters.cover === 'missing' && view === 'list' && results.length > 0 && (
+      {filters.cover.includes('missing') && view === 'list' && results.length > 0 && (
         <p className="small muted">Tip: sort by Location for one pass round the house. 📷 opens the camera; your photo becomes the cover.</p>
       )}
       {view === 'covers' ? (
         <CoverGrid books={results.slice(0, shown)} />
       ) : (
-        <BookList books={results.slice(0, shown)} action={filters.cover === 'missing' ? (b) => <CoverPhotoButton copyId={b.copy_id} label="📷" className="small" /> : undefined} />
+        <BookList books={results.slice(0, shown)} action={filters.cover.includes('missing') ? (b) => <CoverPhotoButton copyId={b.copy_id} label="📷" className="small" /> : undefined} />
       )}
       {results.length > shown && <button onClick={() => setShown(shown + 200)}>Show more</button>}
     </>
