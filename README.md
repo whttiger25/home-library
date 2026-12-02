@@ -79,8 +79,9 @@ Code map:
 | Path | What |
 | --- | --- |
 | `src/client/pages/` | Library, Bookcase, Scan, Review, Find (`Books.tsx`), BookDetail, AddBook, Changes, Organize, Compare, Settings, Login |
-| `src/client/components/` | `ShelfPhoto` (tappable, zoomable bookcase photo), `Photo` (spine highlight), `ZoomViewer`, `Lookup` (search, cover/barcode/ISBN), `CoverPhoto` (camera + crop → cover) |
+| `src/client/components/` | `ShelfPhoto` (tappable, zoomable bookcase photo), `Photo` (spine highlight), `ZoomViewer`, `Lookup` (search, cover/barcode/ISBN), `CoverPhoto` (camera + crop → cover), `FilterPanel` (Find's filter checklists and chips) |
 | `src/client/cover.ts` | spots blank covers as they load and reports them |
+| `src/client/filters.ts` | Find's filter rules (any choice within a filter, every filter), counts, chips and address format; unit-tested in `test/filters.test.ts` |
 | `src/client/image.ts`, `scanQueue.ts` | in-browser resize/crop, background upload queue |
 | `src/client/catalog.ts` | whole catalog cached on the phone for instant search |
 | `src/client/api.ts`, `access.tsx` | API calls; view-only blocking and notice |
