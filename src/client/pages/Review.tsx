@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { Rect } from '../../shared/geometry';
 import type { Candidate } from '../../shared/types';
-import { LANGUAGES } from '../../shared/types';
+import { languageName } from '../../shared/types';
 import { api, ApiError } from '../api';
 import { reloadCatalog } from '../catalog';
 import { CandidateList, FallbackPanel } from '../components/Lookup';
@@ -228,7 +228,7 @@ export function Review({ onChange }: { onChange: () => void }) {
               {item.read_title && (
                 <p>
                   Read as: “{item.read_title}”{item.read_author ? ` by ${item.read_author}` : ''}
-                  {item.read_language ? ` (${LANGUAGES[item.read_language] ?? item.read_language})` : ''}
+                  {item.read_language ? ` (${languageName(item.read_language)})` : ''}
                 </p>
               )}
               {item.spine_text && item.spine_text !== item.read_title && <p className="muted small">Spine text: {item.spine_text}</p>}

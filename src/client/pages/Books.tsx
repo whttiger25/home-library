@@ -7,7 +7,7 @@ import { positionText } from '../../shared/text';
 import { checkCover } from '../cover';
 import { CoverPhotoButton } from '../components/CoverPhoto';
 import type { BookSummary, CatalogBook } from '../../shared/types';
-import { AGE_BANDS, LANGUAGES } from '../../shared/types';
+import { AGE_BANDS, languageName } from '../../shared/types';
 import { api } from '../api';
 import { useCatalog } from '../catalog';
 
@@ -214,7 +214,7 @@ function SearchTab({ books, review, params, setParam }: { books: CatalogBook[]; 
         <div className="card filters">
           {select('room', 'Room', opts.rooms.map(([id, n]) => [String(id), n]))}
           {select('bookcase', 'Bookcase', opts.cases.map(([id, c]) => [String(id), c.name]))}
-          {select('language', 'Language', opts.languages.map((l) => [l, LANGUAGES[l] ?? l]))}
+          {select('language', 'Language', opts.languages.map((l) => [l, languageName(l)]))}
           {select('age', 'Age', AGE_BANDS.map((a) => [a.id, a.label]))}
           {select('genre', 'Genre', opts.genres.map((g) => [g, g]))}
           {select('fiction', 'Fiction', [['true', 'Fiction'], ['false', 'Nonfiction']])}
@@ -366,7 +366,7 @@ export function BookList({ books, extra, action }: { books: CatalogBook[]; extra
               <div className={`small ${b.location ? '' : 'warn-text'}`}>{locationText(b)}</div>
               {extra?.(b)}
               <div className="chips">
-                {b.language && b.language !== 'en' && <span className="chip">{LANGUAGES[b.language] ?? b.language}</span>}
+                {b.language && b.language !== 'en' && <span className="chip">{languageName(b.language)}</span>}
                 {b.age_band && <span className="chip">{AGE_BANDS.find((a) => a.id === b.age_band)?.label}</span>}
                 {b.read_status === 'read' && <span className="chip">read</span>}
               </div>

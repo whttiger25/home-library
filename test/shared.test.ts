@@ -127,3 +127,16 @@ describe('shelf position in words', () => {
     expect(positionText(null, 150)).toBe('');
   });
 });
+
+import { languageName } from '../src/shared/types';
+describe('language names', () => {
+  it('names any language code, not just the ones in the list', () => {
+    expect(languageName('sv')).toBe('Swedish'); // Hemma hos mig
+    expect(languageName('es')).toBe('Spanish');
+    expect(languageName('is')).toBe('Icelandic'); // not in the list: the browser's names
+    expect(languageName('eu')).toBe('Basque');
+    expect(languageName('')).toBe('');
+    expect(languageName(null)).toBe('');
+    expect(languageName('not a code')).toBe('not a code');
+  });
+});

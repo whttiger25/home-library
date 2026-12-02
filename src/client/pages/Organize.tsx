@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import type { Layout, MovePlan, Scheme } from '../../shared/planner';
-import { AGE_BANDS, LANGUAGES } from '../../shared/types';
+import { AGE_BANDS, languageName } from '../../shared/types';
 import { api } from '../api';
 import { reloadCatalog } from '../catalog';
 import { positionText } from '../../shared/text';
@@ -108,7 +108,7 @@ function Outgrown() {
                         </Link>
                         <div className="small muted">
                           {AGE_BANDS.find((a) => a.id === b.age_band)?.label}
-                          {b.language && b.language !== 'en' ? ` · ${LANGUAGES[b.language] ?? b.language}` : ''}
+                          {b.language && b.language !== 'en' ? ` · ${languageName(b.language)}` : ''}
                         </div>
                         <div className="small">{where(b)}</div>
                         <div className="segmented tiny">

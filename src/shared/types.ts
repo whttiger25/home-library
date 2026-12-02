@@ -15,6 +15,7 @@ export const AGE_BAND_IDS = AGE_BANDS.map((b) => b.id) as [AgeBand, ...AgeBand[]
 export const SIZE_CLASSES = ['board', 'picture', 'standard', 'oversized'] as const;
 export type SizeClass = (typeof SIZE_CLASSES)[number];
 
+/** Languages offered in the book editor (ISO 639-1 codes). Any other code still gets a name, via languageName. */
 export const LANGUAGES: Record<string, string> = {
   en: 'English',
   es: 'Spanish',
@@ -23,7 +24,39 @@ export const LANGUAGES: Record<string, string> = {
   it: 'Italian',
   pt: 'Portuguese',
   ca: 'Catalan',
+  sv: 'Swedish',
+  da: 'Danish',
+  nb: 'Norwegian',
+  fi: 'Finnish',
+  nl: 'Dutch',
+  pl: 'Polish',
+  ru: 'Russian',
+  el: 'Greek',
+  tr: 'Turkish',
+  ar: 'Arabic',
+  he: 'Hebrew',
+  hi: 'Hindi',
+  zh: 'Chinese',
+  ja: 'Japanese',
+  ko: 'Korean',
+  la: 'Latin',
 };
+
+/**
+ * A language's name in English from its code ("sv" -> "Swedish"): the list above, else the
+ * browser's own names (Intl.DisplayNames knows every ISO code), else the code itself.
+ */
+export function languageName(code: string | null | undefined): string {
+  if (!code) return '';
+  if (LANGUAGES[code]) return LANGUAGES[code];
+  try {
+    const name = new Intl.DisplayNames(['en'], { type: 'language' }).of(code);
+    if (name && name !== code) return name;
+  } catch {
+    /* not a valid code */
+  }
+  return code;
+}
 
 export type Confidence = 'high' | 'medium' | 'low';
 

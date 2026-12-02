@@ -1,7 +1,7 @@
 // Finding the right book: candidate list plus the fallbacks (cover photo, barcode photo, ISBN, title search).
 import { useState } from 'react';
 import type { Candidate } from '../../shared/types';
-import { LANGUAGES } from '../../shared/types';
+import { languageName } from '../../shared/types';
 import { api, imgUrl } from '../api';
 import { loadBitmap, resizeToJpeg } from '../image';
 
@@ -24,7 +24,7 @@ export function CandidateList({ candidates, onPick, busy }: { candidates: Candid
             <div className="muted small">
               {c.authors.join(', ') || 'Unknown author'}
               {c.publish_year ? ` · ${c.publish_year}` : ''}
-              {c.language ? ` · ${LANGUAGES[c.language] ?? c.language}` : ''}
+              {c.language ? ` · ${languageName(c.language)}` : ''}
               {' · '}
               {c.source === 'catalog'
                 ? 'already in your catalog'

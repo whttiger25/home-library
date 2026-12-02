@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import type { BookSummary } from '../../shared/types';
-import { AGE_BANDS, LANGUAGES, SIZE_CLASSES } from '../../shared/types';
+import { AGE_BANDS, languageName, LANGUAGES, SIZE_CLASSES } from '../../shared/types';
 import { api } from '../api';
 import { PhotoHighlight, spineViewerImage, type CropSource } from '../components/Photo';
 import { ZoomViewer } from '../components/ZoomViewer';
@@ -121,7 +121,7 @@ export function BookDetail() {
             </div>
           )}
           <div className="chips">
-            {s.language && <span className="chip">{LANGUAGES[s.language] ?? s.language}</span>}
+            {s.language && <span className="chip">{languageName(s.language)}</span>}
             {s.age_band && <span className="chip">{AGE_BANDS.find((a) => a.id === s.age_band)?.label}</span>}
             {s.genre && <span className="chip">{s.genre}</span>}
             {d.work.themes.map((t) => (
@@ -205,7 +205,8 @@ export function BookDetail() {
                 <span className="small">Language</span>
                 <select value={String(form.language)} onChange={(e) => setForm({ ...form, language: e.target.value })}>
                   <option value="">—</option>
-                  {Object.entries(LANGUAGES).map(([k, v]) => (
+                  {/* The book's own language is always offered, even one not in the usual list. */}
+                  {Object.entries({ ...LANGUAGES, ...(form.language && !LANGUAGES[String(form.language)] ? { [String(form.language)]: languageName(String(form.language)) } : {}) }).map(([k, v]) => (
                     <option key={k} value={k}>
                       {v}
                     </option>
