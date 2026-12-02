@@ -74,11 +74,41 @@ async function loadCatalog(db: D1Database) {
 }
 export type CatalogBook = Awaited<ReturnType<typeof loadCatalog>>[number];
 
+/**
+ * Books recorded in two places: a copy first seen on one bookcase while another copy of the same book
+ * is still recorded on a different bookcase, whose shelf hasn't been photographed since. Most likely
+ * the book moved and the old bookcase wasn't rescanned; possibly really two copies. Leaves out pairs
+ * already answered "No, I have two" (separate_copy), and pairs on the same bookcase (a move within a
+ * bookcase is linked automatically, so two there were seen together and are two books).
+ */
+export async function twoPlaces(db: D1Database): Promise<{ copy_id: number; original_copy_id: number }[]> {
+  return all<{ copy_id: number; original_copy_id: number }>(
+    db,
+    `SELECT copy_id, original_copy_id FROM (
+       SELECT n.id AS copy_id,
+              (SELECT o.id FROM copies o
+                 JOIN placements op ON op.copy_id = o.id AND op.current = 1
+                 JOIN shelves os ON os.id = op.shelf_id
+                WHERE o.work_id = n.work_id AND o.id < n.id AND o.status = 'on_shelf'
+                  AND os.bookcase_id != ns.bookcase_id
+                  -- not seen there since this copy turned up (if it was, they're two books)
+                  AND op.seen_at <= n.created_at
+                ORDER BY op.seen_at DESC LIMIT 1) AS original_copy_id
+         FROM copies n
+         JOIN placements np ON np.copy_id = n.id AND np.current = 1
+         JOIN shelves ns ON ns.id = np.shelf_id
+        WHERE n.separate_copy = 0 AND n.status = 'on_shelf'
+        GROUP BY n.id)
+     WHERE original_copy_id IS NOT NULL
+     ORDER BY copy_id`,
+  );
+}
+
 /** The whole catalog in one response; the app searches and filters it on the phone. */
 find.get('/catalog', async (c) => {
   const books = await loadCatalog(c.env.DB);
   const review = await first<{ n: number }>(c.env.DB, "SELECT COUNT(*) AS n FROM review_items WHERE state != 'resolved'");
-  return c.json({ books, review: review?.n ?? 0, generated_at: new Date().toISOString() });
+  return c.json({ books, review: review?.n ?? 0, two_places: await twoPlaces(c.env.DB), generated_at: new Date().toISOString() });
 });
 
 // ---------------------------------------------------------------- spine colours

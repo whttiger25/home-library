@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
+import { useCatalog } from '../catalog';
 
 export interface LibraryData {
   rooms: {
@@ -22,6 +23,7 @@ export function useLibrary() {
 
 export function Library() {
   const { data, reload } = useLibrary();
+  const { twoPlaces } = useCatalog();
   const [newRoom, setNewRoom] = useState('');
   const [adding, setAdding] = useState<number | null>(null);
   const [newCase, setNewCase] = useState({ name: '', shelves: '' });
@@ -36,6 +38,18 @@ export function Library() {
         <h1>Library</h1>
         <span className="muted">{total} books</span>
       </header>
+
+      {twoPlaces.length > 0 && (
+        <Link to="/two-places" className="card notice-card row between">
+          <span>
+            <strong>
+              {twoPlaces.length} {twoPlaces.length === 1 ? 'book is' : 'books are'} recorded in two places
+            </strong>
+            <span className="small muted block">Moved to another bookcase, or really two copies?</span>
+          </span>
+          <span className="button small">Check</span>
+        </Link>
+      )}
 
       {data.rooms.length === 0 && (
         <div className="card">

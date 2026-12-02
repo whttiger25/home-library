@@ -1290,3 +1290,15 @@ details summary {
 .block {
   display: block;
 }
+
+/* "Recorded in two places" prompts */
+.notice-card {
+  background: var(--warn-bg);
+  color: var(--text);
+  text-decoration: none;
+  border-color: transparent;
+}
+.chip.chip-warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+}

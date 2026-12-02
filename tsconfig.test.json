@@ -16,6 +16,7 @@
     "test/catalog.test.ts",
     "test/dedupe.test.ts",
     "test/robustness.test.ts",
-    "test/budget.test.ts"
+    "test/budget.test.ts",
+    "test/two-places.test.ts"
   ]
 }

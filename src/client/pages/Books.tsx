@@ -288,6 +288,9 @@ function Thumb({ src, workId }: { src: string | null; workId: number }) {
 }
 
 export function BookList({ books, extra, action }: { books: CatalogBook[]; extra?: (b: CatalogBook) => React.ReactNode; action?: (b: CatalogBook) => React.ReactNode }) {
+  const { twoPlaces } = useCatalog();
+  // Both copies of a book recorded in two places get the marker.
+  const inTwo = useMemo(() => new Set(twoPlaces.flatMap((p) => [p.copy_id, p.original_copy_id])), [twoPlaces]);
   return (
     <ul className="book-list">
       {books.map((b) => (
@@ -306,6 +309,7 @@ export function BookList({ books, extra, action }: { books: CatalogBook[]; extra
                 {b.language && b.language !== 'en' && <span className="chip">{languageName(b.language)}</span>}
                 {b.age_band && <span className="chip">{AGE_BANDS.find((a) => a.id === b.age_band)?.label}</span>}
                 {b.read_status === 'read' && <span className="chip">read</span>}
+                {inTwo.has(b.copy_id) && <span className="chip chip-warn">In two places?</span>}
               </div>
             </div>
           </Link>

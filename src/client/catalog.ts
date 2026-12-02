@@ -6,16 +6,23 @@ import type { CatalogBook } from '../shared/types';
 import { isReadOnly } from './access';
 import { api, photoUrl } from './api';
 
+/** A newer copy seen on one bookcase while an older copy is still recorded on another. */
+export interface TwoPlaces {
+  copy_id: number;
+  original_copy_id: number;
+}
+
 interface State {
   books: CatalogBook[];
   review: number;
+  twoPlaces: TwoPlaces[];
   loaded: boolean;
   loading: boolean;
   error: string | null;
 }
 
 const CACHE_KEY = 'home-library.catalog.v1';
-let state: State = { books: [], review: 0, loaded: false, loading: false, error: null };
+let state: State = { books: [], review: 0, twoPlaces: [], loaded: false, loading: false, error: null };
 const listeners = new Set<() => void>();
 const set = (patch: Partial<State>) => {
   state = { ...state, ...patch };
@@ -25,8 +32,8 @@ const set = (patch: Partial<State>) => {
 try {
   const cached = localStorage.getItem(CACHE_KEY);
   if (cached) {
-    const c = JSON.parse(cached) as { books: CatalogBook[]; review: number };
-    state = { ...state, books: c.books, review: c.review, loaded: true };
+    const c = JSON.parse(cached) as { books: CatalogBook[]; review: number; two_places?: TwoPlaces[] };
+    state = { ...state, books: c.books, review: c.review, twoPlaces: c.two_places ?? [], loaded: true };
   }
 } catch {
   /* private mode or bad cache: just load from the server */
@@ -38,12 +45,12 @@ let lastLoad = 0;
 export function reloadCatalog(): Promise<void> {
   if (inflight) return inflight;
   set({ loading: true });
-  inflight = api<{ books: CatalogBook[]; review: number }>('/catalog')
+  inflight = api<{ books: CatalogBook[]; review: number; two_places?: TwoPlaces[] }>('/catalog')
     .then((r) => {
       lastLoad = Date.now();
-      set({ books: r.books, review: r.review, loaded: true, loading: false, error: null });
+      set({ books: r.books, review: r.review, twoPlaces: r.two_places ?? [], loaded: true, loading: false, error: null });
       try {
-        localStorage.setItem(CACHE_KEY, JSON.stringify({ books: r.books, review: r.review }));
+        localStorage.setItem(CACHE_KEY, JSON.stringify({ books: r.books, review: r.review, two_places: r.two_places ?? [] }));
       } catch {
         /* storage full or unavailable */
       }

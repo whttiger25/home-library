@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import type { BookSummary } from '../../shared/types';
 import { AGE_BANDS, languageName, LANGUAGES, SIZE_CLASSES } from '../../shared/types';
 import { api } from '../api';
 import { PhotoHighlight, spineViewerImage, type CropSource } from '../components/Photo';
 import { ZoomViewer } from '../components/ZoomViewer';
-import { reloadCatalog } from '../catalog';
+import { reloadCatalog, useCatalog } from '../catalog';
 import { checkCover } from '../cover';
 import { CoverPhotoButton } from '../components/CoverPhoto';
 import { locationText, shortDate } from './Books';
@@ -56,6 +56,8 @@ export function BookDetail() {
   const [editing, setEditing] = useState(false);
   const [zoom, setZoom] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { twoPlaces } = useCatalog();
+  const inTwo = twoPlaces.some((p) => String(p.copy_id) === id || String(p.original_copy_id) === id);
 
   const load = () =>
     api<Detail>(`/books/${id}`).then((r) => {
@@ -80,6 +82,11 @@ export function BookDetail() {
       <button className="link" onClick={() => nav(-1)}>
         ‹ Back
       </button>
+      {inTwo && (
+        <Link to="/two-places" className="card notice-card small">
+          This book is recorded on two bookcases. <strong>Moved, or two copies? Check ›</strong>
+        </Link>
+      )}
       <section className="card row top">
         <div className="stack cover-column">
           {s.cover_url && !blank ? (

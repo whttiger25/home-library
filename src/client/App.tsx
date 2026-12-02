@@ -15,6 +15,7 @@ import { Organize } from './pages/Organize';
 import { Review } from './pages/Review';
 import { Scan } from './pages/Scan';
 import { Settings } from './pages/Settings';
+import { TwoPlaces } from './pages/TwoPlaces';
 
 export interface Me {
   role: 'full' | 'viewer';
@@ -87,6 +88,7 @@ export function App() {
             <Route path="/photos/:id/compare" element={<Compare />} />
             <Route path="/photos/:id/changes" element={<Changes />} />
             <Route path="/organize" element={<Organize />} />
+            <Route path="/two-places" element={<TwoPlaces />} />
             <Route path="/settings" element={<Settings me={me} onChange={refresh} />} />
           </Routes>
         </main>
