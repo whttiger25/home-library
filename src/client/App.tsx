@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { ReadOnlyContext, ReadOnlyToast, setReadOnlyFlag } from './access';
 import type { ModelId, TaskId } from '../shared/models';
 import { api, setUnauthorizedHandler } from './api';
 import { AddBook } from './pages/AddBook';
 import { BookDetail } from './pages/BookDetail';
 import { Bookcase } from './pages/Bookcase';
-import { Books } from './pages/Books';
+import { Books, findHref } from './pages/Books';
 import { Changes } from './pages/Changes';
 import { Compare } from './pages/Compare';
 import { Library } from './pages/Library';
@@ -104,9 +104,7 @@ export function App() {
               <span aria-hidden>✔️</span>Review{reviewCount > 0 && <b className="badge">{reviewCount}</b>}
             </NavLink>
           )}
-          <NavLink to="/books">
-            <span aria-hidden>🔎</span>Find
-          </NavLink>
+          <FindTab />
           {(
             <NavLink to="/organize">
               <span aria-hidden>🧩</span>Organize
@@ -119,5 +117,15 @@ export function App() {
       </div>
     </BrowserRouter>
     </ReadOnlyContext.Provider>
+  );
+}
+
+/** The Find tab returns to Find as you left it: same search, filters and sort. */
+function FindTab() {
+  useLocation(); // re-read where Find was left each time the page changes
+  return (
+    <NavLink to={findHref()}>
+      <span aria-hidden>🔎</span>Find
+    </NavLink>
   );
 }

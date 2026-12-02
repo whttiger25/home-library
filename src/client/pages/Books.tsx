@@ -1,6 +1,6 @@
 // Phase 2 "Find": instant typo-tolerant search with filters, series and author browsing, and Ask.
 import type React from 'react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { buildIndex, groupSeries, search } from '../../shared/search';
 import { positionText } from '../../shared/text';
@@ -15,6 +15,29 @@ import type { FilterKey } from '../filters';
 import { activeCount, applyFilters, choiceCounts, FILTER_KEYS, filterChoices, isMissing, parseFilters } from '../filters';
 
 export { isMissing };
+
+// Find as you left it (search, filters, sort, sub-tab), so the Find tab can bring you back to it after
+// visiting another tab. Kept for this browser session; in memory too, in case storage is blocked.
+const FIND_KEY = 'find-last';
+let lastFind = '';
+function rememberFind(search: string) {
+  lastFind = search;
+  try {
+    sessionStorage.setItem(FIND_KEY, search);
+  } catch {
+    /* storage blocked: memory only */
+  }
+}
+/** Where the Find tab should go: Find with the search and filters last used. */
+export function findHref(): string {
+  let s = lastFind;
+  try {
+    s = sessionStorage.getItem(FIND_KEY) ?? lastFind;
+  } catch {
+    /* use memory */
+  }
+  return s ? `/books?${s}` : '/books';
+}
 
 const parseDate = (s: string | null) => (s ? new Date(s.length <= 10 ? s : s.replace(' ', 'T') + 'Z') : null);
 
@@ -49,6 +72,8 @@ export function Books() {
   const { books, loaded, review } = useCatalog();
   const [params, setParams] = useSearchParams();
   const tab = (params.get('tab') as Tab) || 'search';
+  const search = params.toString();
+  useEffect(() => rememberFind(search), [search]);
   const setParam = (k: string, v: string) => {
     const p = new URLSearchParams(params);
     if (v) p.set(k, v);
