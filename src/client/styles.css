@@ -127,6 +127,23 @@ a {
   flex: 1;
   min-width: 0;
 }
+/* Side-by-side fields line up at the top, even when one control is taller than the other. */
+.row:has(> label.stack) {
+  align-items: flex-start;
+}
+/* iPhone draws date fields with Safari's own style: a minimum width wider than half the card and a
+   different height, so "Since" spilled past the edge. Plain styling makes it behave like the others. */
+input[type='date'] {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  min-width: 0;
+  text-align: left;
+}
+input[type='date']::-webkit-date-and-time-value {
+  text-align: left;
+  margin: 0;
+}
 
 .page-head {
   display: flex;
