@@ -316,6 +316,19 @@ organize.post('/plans/:id/status', async (c) => {
   return c.json({ ok: true });
 });
 
+/**
+ * Earlier sets of suggestions that were never chosen, newest first (the Organize screen leaves out the set
+ * it is already showing). Their figures date from when they were made; choosing one re-plans from the
+ * shelves as they are now.
+ */
+organize.get('/plans/previous', async (c) => {
+  const rows = await all<{ id: number; instructions: string | null; schemes: string; created_at: string }>(
+    c.env.DB,
+    "SELECT id, instructions, schemes, created_at FROM plans WHERE status = 'proposed' ORDER BY id DESC LIMIT 30",
+  );
+  return c.json({ sets: rows.map((r) => ({ ...r, schemes: parseJson(r.schemes, []) })) });
+});
+
 /** The latest plan (active first, else the newest proposal), with everything the screens need. */
 organize.get('/plans/current', async (c) => {
   const db = c.env.DB;

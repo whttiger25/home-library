@@ -185,13 +185,26 @@ interface PlanData {
   shelves: Record<number, { id: number; idx: number; bookcase_id: number; bookcase: string; room: string }>;
   capacities: Record<number, number>;
 }
+interface SuggestionSet {
+  id: number;
+  instructions: string | null;
+  schemes: SchemeWithStats[];
+  created_at: string;
+}
 
 function Reorganize() {
   const [d, setD] = useState<PlanData | null>(null);
+  const [previous, setPrevious] = useState<SuggestionSet[]>([]);
   const [instructions, setInstructions] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const load = () => api<PlanData>('/plans/current').then(setD);
+  const load = () =>
+    Promise.all([
+      api<PlanData>('/plans/current').then(setD),
+      api<{ sets: SuggestionSet[] }>('/plans/previous')
+        .then((r) => setPrevious(r.sets))
+        .catch(() => setPrevious([])),
+    ]);
   useEffect(() => {
     load();
   }, []);
@@ -266,6 +279,15 @@ function Reorganize() {
         </>
       )}
 
+      {previous.some((p) => p.id !== proposed?.id) && (
+        <PreviousSuggestions
+          sets={previous.filter((p) => p.id !== proposed?.id)}
+          hasActive={!!active}
+          busy={busy !== null}
+          run={run}
+        />
+      )}
+
       {active && <ActivePlan d={d} busy={busy} run={run} />}
       {active && (
         <details className="card">
@@ -277,6 +299,57 @@ function Reorganize() {
       )}
     </>
   );
+}
+
+/** Earlier sets of suggestions, to look back at and choose from (newest first). */
+function PreviousSuggestions({ sets, hasActive, busy, run }: { sets: SuggestionSet[]; hasActive: boolean; busy: boolean; run: (label: string, fn: () => Promise<unknown>) => Promise<void> }) {
+  return (
+    <details className="card">
+      <summary>
+        Previous suggestions ({sets.length})
+      </summary>
+      <div className="stack" style={{ marginTop: 10 }}>
+        <p className="small muted">
+          Earlier sets you didn’t choose from. Their figures are from when they were made; choosing one plans the moves from the shelves as they are now
+          {hasActive ? ', and replaces the plan in progress' : ''}.
+        </p>
+        {sets.map((set) => (
+          <details key={set.id} className="previous-set">
+            <summary>
+              <strong>{shortDateTime(set.created_at)}</strong>
+              <span className="small muted"> · {set.schemes.map((x) => x.name).join(' · ')}</span>
+              {set.instructions && <span className="small muted block">Following: “{set.instructions}”</span>}
+            </summary>
+            <div className="stack" style={{ marginTop: 8 }}>
+              {set.schemes.map((sc, i) => (
+                <SchemeCard
+                  key={`${set.id}-${i}`}
+                  s={sc}
+                  busy={busy}
+                  onChoose={() => run('choose', () => api(`/plans/${set.id}/choose`, { method: 'POST', json: { index: i } }))}
+                  onRevise={(text) => run('propose', () => api('/reorganize/propose', { method: 'POST', json: { instructions: text, base_plan_id: set.id, base_index: i } }))}
+                />
+              ))}
+              <button
+                className="link danger"
+                disabled={busy}
+                onClick={() => {
+                  if (confirm('Remove this set of suggestions?')) run('remove', () => api(`/plans/${set.id}/status`, { method: 'POST', json: { status: 'discarded' } }));
+                }}
+              >
+                Remove this set
+              </button>
+            </div>
+          </details>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+function shortDateTime(s: string): string {
+  const d = new Date(s.replace(' ', 'T') + 'Z');
+  return isNaN(d.getTime()) ? s : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
 function SchemeCard({ s, busy, onChoose, onRevise }: { s: SchemeWithStats; busy: boolean; onChoose: () => void; onRevise: (text: string) => void }) {

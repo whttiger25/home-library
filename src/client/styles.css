@@ -1277,3 +1277,16 @@ details summary {
   min-height: 32px;
   padding: 4px 10px;
 }
+
+/* Organize › Previous suggestions */
+.previous-set {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.previous-set > summary {
+  cursor: pointer;
+  padding: 4px 0;
+}
+.block {
+  display: block;
+}

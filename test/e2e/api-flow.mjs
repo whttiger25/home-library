@@ -462,6 +462,13 @@ check(rev.schemes.length >= 1, 'revision proposed from the chosen scheme');
 const withRev = await call('/plans/current');
 check(withRev.plan.id === prop.id && withRev.plan.status === 'active', 'the active plan stays in place while a revision is only proposed');
 check(withRev.proposal && withRev.proposal.id === rev.id, 'the new proposal is shown alongside it');
+const rev2 = await call('/reorganize/propose', { method: 'POST', json: { instructions: 'try again' } });
+let prev = (await call('/plans/previous')).sets;
+check(prev[0].id === rev2.id && prev.some((p) => p.id === rev.id) && !prev.some((p) => p.id === prop.id), 'earlier unchosen suggestions are kept, newest first; the chosen one is not listed');
+check(prev.find((p) => p.id === rev.id).schemes.length === rev.schemes.length, 'an earlier set keeps its schemes');
+await call(`/plans/${rev.id}/status`, { method: 'POST', json: { status: 'discarded' } });
+prev = (await call('/plans/previous')).sets;
+check(!prev.some((p) => p.id === rev.id), 'a removed set leaves the list');
 await call(`/plans/${prop.id}/status`, { method: 'POST', json: { status: 'done' } });
 
 console.log('phase 3: the books really leave');
