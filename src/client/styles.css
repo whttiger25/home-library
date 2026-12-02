@@ -1037,13 +1037,20 @@ details summary {
 }
 .cover-frame {
   /* Covers keep their own shape (picture books are often square or landscape), sitting on a
-     common baseline like a bookshop display. */
+     common baseline like a bookshop display. The cover is positioned inside the frame rather than
+     sized by flexbox: Safari doesn't treat a height that comes only from aspect-ratio as definite,
+     so max-height: 100% was ignored there and covers showed full size over their neighbours. */
+  position: relative;
+  display: block;
+  width: 100%;
   aspect-ratio: 3 / 4;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
+  overflow: hidden;
 }
 .cover-tile {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
   max-width: 100%;
   max-height: 100%;
   border-radius: 4px;
