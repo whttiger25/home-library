@@ -11,6 +11,7 @@ import { AGE_BANDS, languageName } from '../../shared/types';
 import { api } from '../api';
 import { useCatalog } from '../catalog';
 import { FilterChips, FilterPanel } from '../components/FilterPanel';
+import { SearchBox } from '../components/SearchBox';
 import type { FilterKey } from '../filters';
 import { activeCount, applyFilters, choiceCounts, FILTER_KEYS, filterChoices, isMissing, parseFilters } from '../filters';
 
@@ -155,7 +156,7 @@ function SearchTab({ books, review, params, setParam, setLists }: { books: Catal
 
   return (
     <>
-      <input type="search" placeholder="Search title, author, series, tags, notes…" value={q} onChange={(e) => setParam('q', e.target.value)} autoComplete="off" />
+      <SearchBox placeholder="Search title, author, series, tags, notes…" value={q} onChange={(v) => setParam('q', v)} />
       <div className="row wrap between">
         <button onClick={() => setOpen(!open)} aria-expanded={open}>
           Filters{active ? ` (${active})` : ''} {open ? '▴' : '▾'}
@@ -330,7 +331,7 @@ function SeriesTab({ books }: { books: CatalogBook[] }) {
   if (groups.length === 0) return <p className="muted">No series yet. Series are filled in from the spines and book data as you scan.</p>;
   return (
     <>
-      <input type="search" placeholder="Filter series" value={filter} onChange={(e) => setFilter(e.target.value)} />
+      <SearchBox placeholder="Filter series" value={filter} onChange={setFilter} />
       <ul className="list series">
         {shown.map((g) => (
           <li key={g.name} className="card">
@@ -361,7 +362,7 @@ function AuthorsTab({ books, onPick }: { books: CatalogBook[]; onPick: (author: 
   const shown = authors.filter(([a]) => !filter || a.toLowerCase().includes(filter.toLowerCase()));
   return (
     <>
-      <input type="search" placeholder="Filter authors" value={filter} onChange={(e) => setFilter(e.target.value)} />
+      <SearchBox placeholder="Filter authors" value={filter} onChange={setFilter} />
       <ul className="list">
         {shown.slice(0, 300).map(([a, n]) => (
           <li key={a}>

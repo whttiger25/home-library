@@ -1326,3 +1326,35 @@ details summary {
   background: var(--warn-bg);
   color: var(--warn);
 }
+
+/* Search box with its own clear button */
+.search-box {
+  position: relative;
+}
+.search-box input {
+  padding-right: 48px;
+}
+/* Our ✕ replaces the browser's own clear button where there is one (desktop Chrome, Safari on Mac). */
+.search-box input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+.search-clear {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  width: 40px;
+  height: 40px;
+  min-height: 0;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font-size: 1rem;
+}
+.search-clear:active {
+  background: var(--accent-soft);
+}
