@@ -140,3 +140,14 @@ describe('language names', () => {
     expect(languageName('not a code')).toBe('not a code');
   });
 });
+
+describe('capitalize', () => {
+  it('capitalises the first letter only, leaving the rest as it is', async () => {
+    const { capitalize } = await import('../src/shared/text');
+    expect(capitalize('science')).toBe('Science');
+    expect(capitalize('picture book')).toBe('Picture book');
+    expect(capitalize('DNA')).toBe('DNA');
+    expect(capitalize('')).toBe('');
+    expect(capitalize(null)).toBe('');
+  });
+});

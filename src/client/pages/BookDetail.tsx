@@ -9,6 +9,7 @@ import { reloadCatalog, useCatalog } from '../catalog';
 import { checkCover } from '../cover';
 import { CoverPhotoButton } from '../components/CoverPhoto';
 import { locationText, shortDate } from './Books';
+import { capitalize } from '../../shared/text';
 
 interface Detail {
   summary: BookSummary;
@@ -28,7 +29,7 @@ function toForm(d: Detail): Form {
   const c = d.copy;
   return {
     title: str(w.title), subtitle: str(w.subtitle), authors: d.work.authors.join(', '), series: str(w.series), series_index: str(w.series_index),
-    language: str(w.language), genre: str(w.genre), age_band: str(w.age_band), size_class: str(w.size_class), themes: d.work.themes.join(', '), isbn: str(w.isbn),
+    language: str(w.language), genre: capitalize(str(w.genre)), age_band: str(w.age_band), size_class: str(w.size_class), themes: d.work.themes.map(capitalize).join(', '), isbn: str(w.isbn),
     read_status: str(c.read_status), rating: str(c.rating), notes: str(c.notes), tags: d.copy.tags.join(', '), owner: str(c.owner),
     loaned_to: str(c.loaned_to), loaned_at: str(c.loaned_at), condition: str(c.condition), est_value: str(c.est_value), wishlist: Boolean(c.wishlist),
   };
@@ -130,10 +131,10 @@ export function BookDetail() {
           <div className="chips">
             {s.language && <span className="chip">{languageName(s.language)}</span>}
             {s.age_band && <span className="chip">{AGE_BANDS.find((a) => a.id === s.age_band)?.label}</span>}
-            {s.genre && <span className="chip">{s.genre}</span>}
+            {s.genre && <span className="chip">{capitalize(s.genre)}</span>}
             {d.work.themes.map((t) => (
               <span key={t} className="chip">
-                {t}
+                {capitalize(t)}
               </span>
             ))}
           </div>
@@ -171,7 +172,7 @@ export function BookDetail() {
         {!editing ? (
           <dl className="details">
             {[
-              ['Read', form.read_status], ['Rating', form.rating && `${form.rating} / 5`], ['Notes', form.notes], ['Tags', form.tags],
+              ['Read', capitalize(String(form.read_status))], ['Rating', form.rating && `${form.rating} / 5`], ['Notes', form.notes], ['Tags', form.tags],
               ['Owner', form.owner], ['Loaned to', form.loaned_to && `${form.loaned_to}${form.loaned_at ? ` (since ${form.loaned_at})` : ''}`],
               ['Condition', form.condition], ['Estimated value', form.est_value && `$${form.est_value}`], ['Wishlist', form.wishlist ? 'Yes' : ''],
               ['ISBN', form.isbn], ['Published', str(d.work.publish_year)],
@@ -239,7 +240,9 @@ export function BookDetail() {
                 <select value={String(form.size_class)} onChange={(e) => setForm({ ...form, size_class: e.target.value })}>
                   <option value="">—</option>
                   {SIZE_CLASSES.map((x) => (
-                    <option key={x}>{x}</option>
+                    <option key={x} value={x}>
+                      {capitalize(x)}
+                    </option>
                   ))}
                 </select>
               </label>

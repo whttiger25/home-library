@@ -309,7 +309,7 @@ export function BookList({ books, extra, action }: { books: CatalogBook[]; extra
               <div className="chips">
                 {b.language && b.language !== 'en' && <span className="chip">{languageName(b.language)}</span>}
                 {b.age_band && <span className="chip">{AGE_BANDS.find((a) => a.id === b.age_band)?.label}</span>}
-                {b.read_status === 'read' && <span className="chip">read</span>}
+                {b.read_status === 'read' && <span className="chip">Read</span>}
                 {inTwo.has(b.copy_id) && <span className="chip chip-warn">In two places?</span>}
               </div>
             </div>

@@ -1,6 +1,7 @@
 // Find's filters: each category can hold several choices. A book matches a category when it matches
 // ANY of the ticked choices, and must match EVERY category that has something ticked.
 // Kept free of React so the rules can be unit-tested.
+import { capitalize } from '../shared/text';
 import type { CatalogBook } from '../shared/types';
 
 const DAY = 86_400_000;
@@ -144,7 +145,7 @@ export function filterChoices(books: CatalogBook[], ageBands: readonly { id: str
     where: [...cases.values()].sort((a, b) => a.room!.name.localeCompare(b.room!.name) || a.label.localeCompare(b.label)),
     language: uniq(books.map((b) => b.language)).map((l) => ({ value: l, label: languageName(l) })),
     age: ageBands.map((a) => ({ value: a.id, label: a.label })),
-    genre: uniq(books.map((b) => b.genre?.toLowerCase())).map((g) => ({ value: g, label: g })),
+    genre: uniq(books.map((b) => b.genre?.toLowerCase())).map((g) => ({ value: g, label: capitalize(g) })),
     fiction: pairs([['true', 'Fiction'], ['false', 'Nonfiction']]),
     read: pairs(READ),
     owner: uniq(books.map((b) => b.owner)).map((o) => ({ value: o, label: o })),

@@ -156,3 +156,13 @@ export function positionText(position: number | null | undefined, total: number 
   const side = right ? 'right' : 'left';
   return style === 'long' ? `book ${n} from the ${side}` : `#${n} from ${side}`;
 }
+
+/**
+ * A label with its first letter capitalised ("science" -> "Science", "picture book" -> "Picture book").
+ * For words that arrive in lower case from book databases and the AI (genre, themes, size); the rest
+ * is left as it is, so names and acronyms ("DNA", "iPhone") survive.
+ */
+export function capitalize(s: string | null | undefined): string {
+  if (!s) return '';
+  return s.charAt(0).toLocaleUpperCase() + s.slice(1);
+}

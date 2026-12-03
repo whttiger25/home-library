@@ -7,6 +7,15 @@ import { forgetPhoto } from '../scanQueue';
 import { ShelfPhoto, type Mark } from '../components/ShelfPhoto';
 import { positionText } from '../../shared/text';
 
+/** A photo's progress in words (the stored codes are for the app, not for reading). */
+const PHOTO_STATUS: Record<string, string> = {
+  uploaded: 'waiting to be read',
+  layout_done: 'finding books',
+  reading: 'reading spines',
+  ready: 'done',
+  failed: 'failed',
+};
+
 interface Data {
   bookcase: { id: number; name: string; room: string; room_id: number; shelf_count: number; notes: string | null; rules: string | null };
   photos: { id: number; width: number; height: number; status: string; scope: 'all' | number[]; part: string; created_at: string }[];
@@ -253,7 +262,7 @@ export function Bookcase() {
             <div key={p.id} className="photo-row small">
               <span>
                 {new Date(p.created_at.replace(' ', 'T') + 'Z').toLocaleString()} · {p.scope === 'all' ? 'whole bookcase' : `shelf ${p.scope.join(', ')}`}
-                {p.part !== 'whole' ? ` (${p.part} part)` : ''} · {p.status}
+                {p.part !== 'whole' ? ` (${p.part} part)` : ''} · {PHOTO_STATUS[p.status] ?? p.status}
               </span>
               {<div className="row wrap">
               {p.status === 'ready' && (
