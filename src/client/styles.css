@@ -131,16 +131,20 @@ a {
 .row:has(> label.stack) {
   align-items: flex-start;
 }
-/* iPhone draws date fields with Safari's own style: a minimum width wider than half the card and a
+/* iPhone draws date and month fields with Safari's own style: a minimum width wider than half the card and a
    different height, so "Since" spilled past the edge. Plain styling makes it behave like the others. */
-input[type='date'] {
+input[type='date'],
+input[type='month'],
+input[type='week'],
+input[type='time'],
+input[type='datetime-local'] {
   -webkit-appearance: none;
   appearance: none;
   display: block;
   min-width: 0;
   text-align: left;
 }
-input[type='date']::-webkit-date-and-time-value {
+input::-webkit-date-and-time-value {
   text-align: left;
   margin: 0;
 }
@@ -1357,4 +1361,16 @@ details summary {
 }
 .search-clear:active {
   background: var(--accent-soft);
+}
+
+/* A "from … to …" pair of small number boxes that shares its column instead of overflowing it. */
+.range {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.range input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
 }

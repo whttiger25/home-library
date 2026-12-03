@@ -289,10 +289,10 @@ function ChildProfile() {
         <div className="row wrap">
           <label className="stack">
             <span className="small">Reading level (ages)</span>
-            <span className="row">
-              <input className="narrow" inputMode="numeric" value={c.reading_min} onChange={(e) => setC({ ...c, reading_min: num(e.target.value) })} />
+            <span className="range">
+              <input inputMode="numeric" aria-label="Reading level from" value={c.reading_min} onChange={(e) => setC({ ...c, reading_min: num(e.target.value) })} />
               to
-              <input className="narrow" inputMode="numeric" value={c.reading_max} onChange={(e) => setC({ ...c, reading_max: num(e.target.value) })} />
+              <input inputMode="numeric" aria-label="Reading level to" value={c.reading_max} onChange={(e) => setC({ ...c, reading_max: num(e.target.value) })} />
             </span>
           </label>
           <label className="stack">
