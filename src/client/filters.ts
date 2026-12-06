@@ -208,3 +208,29 @@ export function summaryFor(key: FilterKey, f: Filters, choices: Record<FilterKey
   if (chips.length <= 2) return chips.map((c) => (key === 'where' ? c.label.split(' · ')[0] : c.label)).join(', ');
   return key === 'where' ? `${f.where.length} bookcases` : `${chips.length} chosen`;
 }
+
+// ---------------------------------------------------------------- random order
+
+/** A well-mixed number from a book and a seed (so each seed gives its own order). */
+function mix(id: number, seed: number): number {
+  let h = (Math.imul(id, 0x9e3779b1) ^ Math.imul(seed, 0x85ebca6b)) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x7feb352d) >>> 0;
+  h = Math.imul(h ^ (h >>> 15), 0x846ca68b) >>> 0;
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+/**
+ * Books in a random order that depends only on the seed: the same seed always gives the same order
+ * (so it holds while you scroll, filter or leave and come back), and a new seed shuffles again.
+ * Filtering keeps the remaining books in the same relative order.
+ */
+export function shuffled<T extends { copy_id: number }>(books: T[], seed: number): T[] {
+  return books
+    .map((b) => ({ b, k: mix(b.copy_id, seed) }))
+    .sort((x, y) => x.k - y.k || x.b.copy_id - y.b.copy_id)
+    .map((x) => x.b);
+}
+
+export function newSeed(): number {
+  return Math.floor(Math.random() * 1_000_000_000) + 1;
+}

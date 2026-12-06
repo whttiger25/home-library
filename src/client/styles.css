@@ -1374,3 +1374,10 @@ details summary {
   width: 0;
   min-width: 0;
 }
+
+/* A link-style button inside a line of text (Find's 🔀 Shuffle again) */
+button.link.inline {
+  display: inline;
+  font-size: inherit;
+  vertical-align: baseline;
+}

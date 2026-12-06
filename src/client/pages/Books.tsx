@@ -13,7 +13,7 @@ import { useCatalog } from '../catalog';
 import { FilterChips, FilterPanel } from '../components/FilterPanel';
 import { SearchBox } from '../components/SearchBox';
 import type { FilterKey } from '../filters';
-import { activeCount, applyFilters, choiceCounts, FILTER_KEYS, filterChoices, isMissing, parseFilters } from '../filters';
+import { activeCount, applyFilters, choiceCounts, FILTER_KEYS, filterChoices, isMissing, newSeed, parseFilters, shuffled } from '../filters';
 
 export { isMissing };
 
@@ -59,7 +59,8 @@ export function locationText(b: Pick<BookSummary, 'location' | 'status'> & Parti
 
 type Tab = 'search' | 'series' | 'authors' | 'ask';
 
-function sortBooks(books: CatalogBook[], sort: string): CatalogBook[] {
+function sortBooks(books: CatalogBook[], sort: string, seed = 1): CatalogBook[] {
+  if (sort === 'random') return shuffled(books, seed);
   const out = [...books];
   const loc = (b: CatalogBook) => (b.location ? `${b.location.room}\u0000${b.location.bookcase}\u0000${String(b.location.shelf).padStart(3, '0')}\u0000${String(b.location.position ?? 999).padStart(4, '0')}` : '￿');
   if (sort === 'author') out.sort((a, b) => (a.authors[0] ?? '￿').localeCompare(b.authors[0] ?? '￿') || a.title.localeCompare(b.title));
@@ -124,6 +125,9 @@ function SearchTab({ books, review, params, setParam, setLists }: { books: Catal
   const [view, setView] = useView();
   const q = params.get('q') ?? '';
   const sort = params.get('sort') ?? (q ? 'relevance' : 'title');
+  // Random order is fixed by a seed in the address, so it stays put until you shuffle again.
+  const seed = Number(params.get('seed')) || 1;
+  const shuffle = () => setLists({ sort: ['random'], seed: [String(newSeed())] });
   const filters = useMemo(() => parseFilters(params, books), [params, books]);
   const active = activeCount(filters);
   const [open, setOpen] = useState(false);
@@ -137,11 +141,11 @@ function SearchTab({ books, review, params, setParam, setLists }: { books: Catal
 
   const results = useMemo(() => {
     const filtered = applyFilters(books, filters);
-    if (!q.trim()) return sortBooks(filtered, sort === 'relevance' ? 'title' : sort);
+    if (!q.trim()) return sortBooks(filtered, sort === 'relevance' ? 'title' : sort, seed);
     const allowed = new Set(filtered.map((b) => b.copy_id));
     const hits = search(index, q, 3000).filter((h) => allowed.has(h.id)).map((h) => byId.get(h.id)!);
-    return sort === 'relevance' ? hits : sortBooks(hits, sort);
-  }, [books, index, byId, q, sort, filters]);
+    return sort === 'relevance' ? hits : sortBooks(hits, sort, seed);
+  }, [books, index, byId, q, sort, seed, filters]);
 
   const choices = useMemo(() => filterChoices(books, AGE_BANDS, languageName), [books]);
   // Counts only matter while the panel is open.
@@ -170,12 +174,18 @@ function SearchTab({ books, review, params, setParam, setLists }: { books: Catal
             ▦
           </button>
         </div>
-        <select value={sort} onChange={(e) => setParam('sort', e.target.value)} aria-label="Sort" className="auto">
+        <select
+          value={sort}
+          onChange={(e) => (e.target.value === 'random' ? shuffle() : setLists({ sort: [e.target.value], seed: [] }))}
+          aria-label="Sort"
+          className="auto"
+        >
           {q && <option value="relevance">Best match</option>}
           <option value="title">Title</option>
           <option value="author">Author</option>
           <option value="location">Location</option>
           <option value="recent">Recently seen</option>
+          <option value="random">Random</option>
         </select>
         </div>
       </div>
@@ -184,6 +194,14 @@ function SearchTab({ books, review, params, setParam, setLists }: { books: Catal
       <div className="row between small muted">
         <span>
           {results.length} book{results.length === 1 ? '' : 's'}
+          {sort === 'random' && (
+            <>
+              {' · '}
+              <button className="link inline" onClick={shuffle}>
+                🔀 Shuffle again
+              </button>
+            </>
+          )}
         </span>
         <span>
           {review > 0 && (

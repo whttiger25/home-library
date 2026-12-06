@@ -88,3 +88,23 @@ describe('Find filters', () => {
     expect(summaryFor('age', with_({ age: ['picture', 'board'] }), choices)).toBe('Board book (0–3), Picture book (3–7)');
   });
 });
+
+describe('random order', () => {
+  it('is the same for the same seed, different for another, and keeps every book', async () => {
+    const { shuffled } = await import('../src/client/filters');
+    const many = Array.from({ length: 50 }, (_, i) => ({ copy_id: i + 1 }));
+    const a = shuffled(many, 42).map((b) => b.copy_id);
+    expect(shuffled(many, 42).map((b) => b.copy_id)).toEqual(a);
+    expect(shuffled(many, 43).map((b) => b.copy_id)).not.toEqual(a);
+    expect([...a].sort((x, y) => x - y)).toEqual(many.map((b) => b.copy_id));
+    expect(a).not.toEqual(many.map((b) => b.copy_id)); // actually shuffled
+  });
+
+  it('filtering keeps the remaining books in the same order', async () => {
+    const { shuffled } = await import('../src/client/filters');
+    const many = Array.from({ length: 50 }, (_, i) => ({ copy_id: i + 1 }));
+    const all = shuffled(many, 7).map((b) => b.copy_id);
+    const evens = shuffled(many.filter((b) => b.copy_id % 2 === 0), 7).map((b) => b.copy_id);
+    expect(evens).toEqual(all.filter((id) => id % 2 === 0));
+  });
+});
