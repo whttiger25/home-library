@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { MODELS, SPINE_PROMPTS, TASKS, type ModelId, type SpinePromptId, type TaskId } from '../../shared/models';
+import { MODELS, SPINE_PROMPTS, TASKS, variantLabel, type ModelId, type SpinePromptId, type TaskId } from '../../shared/models';
 import type { Me } from '../App';
 import { api } from '../api';
 
@@ -448,7 +448,7 @@ function PastComparisons() {
   const label = (r: PastRun) => {
     const when = new Date(r.created_at.replace(' ', 'T') + 'Z').toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
     const where = `${r.room} › ${r.bookcase}${r.scope === 'all' ? '' : ` › shelf ${r.scope.join(', ')}`}${r.part !== 'whole' ? ` (${r.part} part)` : ''}`;
-    const models = r.models.map((m) => MODELS.find((x) => x.id === m)?.label.replace(/ [0-9.]+$/, '') ?? m).join('/');
+    const models = r.models.map((m) => variantLabel(m, true)).join(' / ');
     return `${when} · ${where} · ${models} · $${(r.cost ?? 0).toFixed(2)}${r.status === 'running' ? ' · running' : ''}`;
   };
   return (

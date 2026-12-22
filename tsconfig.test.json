@@ -17,6 +17,7 @@
     "test/dedupe.test.ts",
     "test/robustness.test.ts",
     "test/budget.test.ts",
+    "test/claude.test.ts",
     "test/two-places.test.ts"
   ]
 }

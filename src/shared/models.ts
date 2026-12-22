@@ -2,8 +2,11 @@
 // any of them at runtime (stored in the settings table), so switching needs no redeploy.
 
 export const MODELS = [
-  { id: 'claude-opus-5-5', label: 'Opus 5.5', note: 'most capable' },
-  { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', note: 'about half the cost of Opus' },
+  // Opus 5.6 needs 30-day data retention on the Anthropic account; the others don't.
+  { id: 'claude-opus-5-6', label: 'Opus 5.6', note: 'newest Opus; Anthropic keeps what you send for 30 days' },
+  { id: 'claude-opus-5-5', label: 'Opus 5.5', note: 'same price as Opus 5.6' },
+  { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', note: 'newest Sonnet, about half the cost of Opus' },
+  { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', note: 'same price as Sonnet 5.6' },
   { id: 'claude-haiku-5-5', label: 'Haiku 5.5', note: 'fastest, about 1/40 the cost of Opus' },
 ] as const;
 export type ModelId = (typeof MODELS)[number]['id'];
@@ -27,9 +30,9 @@ export function isModelId(v: unknown): v is ModelId {
   return typeof v === 'string' && (MODEL_IDS as string[]).includes(v);
 }
 
-/** Server-side refusal fallback is available on Opus 5.5 and Sonnet 5.5, not on Haiku 5.5. */
+/** Server-side refusal fallback is available on the Opus and Sonnet models here, not on Haiku 5.5. */
 export function supportsServerFallback(model: string): boolean {
-  return model === 'claude-opus-5-5' || model === 'claude-sonnet-5-5';
+  return /^claude-(opus|sonnet)-5-[56]$/.test(model);
 }
 
 // ---------- spine-reading instructions ----------
@@ -48,6 +51,9 @@ export function isSpinePromptId(v: unknown): v is SpinePromptId {
   return v === 'standard' || v === 'tight';
 }
 
+/** The most entries one comparison can run (each re-reads the whole photo). */
+export const MAX_COMPARED = 6;
+
 /** A comparison entry: a model, optionally with the tighter-outline instructions ("claude-opus-5-5+tight"). */
 export function variantKey(model: ModelId, prompt: SpinePromptId = 'standard'): string {
   return prompt === 'standard' ? model : `${model}+${prompt}`;
@@ -62,7 +68,6 @@ export function parseVariant(v: string): { model: ModelId; prompt: SpinePromptId
 export function variantLabel(v: string, short = false): string {
   const p = parseVariant(v);
   if (!p) return v;
-  const m = MODELS.find((x) => x.id === p.model)!.label;
-  const name = short ? m.replace(/ [0-9.]+$/, '') : m;
+  const name = MODELS.find((x) => x.id === p.model)!.label; // with its version: two Opus models can be compared
   return p.prompt === 'standard' ? name : `${name} · ${short ? 'tight' : 'tighter outlines'}`;
 }

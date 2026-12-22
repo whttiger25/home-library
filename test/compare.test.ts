@@ -74,7 +74,8 @@ describe('spine instructions in comparisons', () => {
     expect(parseVariant('gpt-9+tight')).toBe(null);
     expect(parseVariant('claude-opus-5-5+loose')).toBe(null);
     expect(variantLabel('claude-opus-5-5+tight')).toBe('Opus 5.5 · tighter outlines');
-    expect(variantLabel('claude-sonnet-5-5', true)).toBe('Sonnet');
+    expect(variantLabel('claude-sonnet-5-5', true)).toBe('Sonnet 5.5');
+    expect(variantLabel('claude-opus-5-6+tight', true)).toBe('Opus 5.6 · tight');
   });
 
   it('leaves the standard instructions exactly as they were, and adds the outline rules only when asked', () => {

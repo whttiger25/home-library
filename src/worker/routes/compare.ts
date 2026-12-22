@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { countOverlapping, scoreComparison, type Reading, type Reference } from '../../shared/compare';
 import { costUsd } from '../../shared/cost';
-import { MODEL_IDS, parseVariant, type ModelId } from '../../shared/models';
+import { MAX_COMPARED, MODEL_IDS, parseVariant, type ModelId } from '../../shared/models';
 import { all, first, insertId, parseJson, run } from '../db';
 import type { Env } from '../env';
 
@@ -39,7 +39,7 @@ compare.post('/photos/:id/compare', async (c) => {
   const id = Number(c.req.param('id'));
   // Each entry is a model, optionally with the tighter-outline instructions: "claude-opus-5-5+tight".
   const { models } = z
-    .object({ models: z.array(z.string().refine((v) => parseVariant(v) !== null, 'unknown model')).min(1).max(6) })
+    .object({ models: z.array(z.string().refine((v) => parseVariant(v) !== null, 'unknown model')).min(1).max(MAX_COMPARED) })
     .parse(await c.req.json());
   const photo = await first<{ status: string }>(c.env.DB, 'SELECT status FROM photos WHERE id = ?', id);
   if (!photo) return c.json({ error: 'not found' }, 404);

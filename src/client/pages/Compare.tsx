@@ -3,7 +3,7 @@ import type React from 'react';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import type { ModelScore, Row } from '../../shared/compare';
-import { MODELS, SPINE_PROMPTS, parseVariant, variantKey, variantLabel, type ModelId } from '../../shared/models';
+import { MAX_COMPARED, MODELS, SPINE_PROMPTS, parseVariant, variantKey, variantLabel, type ModelId } from '../../shared/models';
 import type { Rect } from '../../shared/geometry';
 import { api } from '../api';
 import { PhotoHighlight, SpineCrop } from '../components/Photo';
@@ -31,8 +31,8 @@ export function Compare() {
   const wanted = Number(params.get('run')) || null;
   const nav = useNavigate();
   const [estimate, setEstimate] = useState<{ crops: number; perModel: Record<ModelId, number>; measured: boolean } | null>(null);
-  // Default: Opus with each version of the spine instructions, to judge the tighter outlines.
-  const [picked, setPicked] = useState<string[]>([variantKey('claude-opus-5-5'), variantKey('claude-opus-5-5', 'tight')]);
+  // Default: the two Opus models with the tighter outlines, to judge the newer one.
+  const [picked, setPicked] = useState<string[]>([variantKey('claude-opus-5-6', 'tight'), variantKey('claude-opus-5-5', 'tight')]);
   const [history, setHistory] = useState<{ id: number; models: string[]; status: string; created_at: string; cost: number | null }[]>([]);
   const [current, setCurrent] = useState<number | null>(null);
   const [result, setResult] = useState<Result | null>(null);
@@ -108,7 +108,7 @@ export function Compare() {
             return (
               <label key={v} className="row between">
                 <span className="row">
-                  <input type="checkbox" checked={picked.includes(v)} onChange={(e) => setPicked(e.target.checked ? [...picked, v] : picked.filter((x) => x !== v))} />
+                  <input type="checkbox" checked={picked.includes(v)} disabled={!picked.includes(v) && picked.length >= MAX_COMPARED} onChange={(e) => setPicked(e.target.checked ? [...picked, v] : picked.filter((x) => x !== v))} />
                   {label(v)}
                 </span>
                 <span className="muted small">{estimate ? `≈ ${money(estimate.perModel[m.id])}` : ''}</span>
@@ -116,7 +116,7 @@ export function Compare() {
             );
           }),
         )}
-        <p className="muted small">“Tighter outlines” is a newer version of the spine-reading instructions (Settings › AI models › Spine outlines).</p>
+        <p className="muted small">“Tighter outlines” is a newer version of the spine-reading instructions (Settings › AI models › Spine outlines). Pick up to {MAX_COMPARED}.</p>
         <div className="row between">
           <button className="primary" disabled={picked.length === 0 || starting || running} onClick={start}>
             {running ? 'Running…' : starting ? 'Starting…' : 'Run comparison'}

@@ -129,6 +129,9 @@ export async function callClaudeDetailed<S extends z.ZodType>(env: Env, opts: Cl
 
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 2, ...(env.ANTHROPIC_BASE_URL ? { baseURL: env.ANTHROPIC_BASE_URL } : {}) });
   const model = opts.model ?? (await getTaskModels(env))[opts.purpose];
+  // Only the schema, not the SDK's parser: that throws on cut-off output before we can log the
+  // cost or see why Claude stopped. The output is parsed and checked below instead.
+  const { type, schema } = betaZodOutputFormat(opts.schema);
   const started = Date.now();
   // Streaming keeps long requests (large max_tokens) within the SDK's HTTP timeout rules.
   const stream = client.beta.messages.stream({
@@ -139,7 +142,7 @@ export async function callClaudeDetailed<S extends z.ZodType>(env: Env, opts: Cl
     ...(supportsServerFallback(model) ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
     system: opts.system,
     messages: [{ role: 'user', content: opts.content }],
-    output_config: { effort: opts.effort ?? 'medium', format: betaZodOutputFormat(opts.schema) },
+    output_config: { effort: opts.effort ?? 'medium', format: { type, schema } },
   });
   const response = await stream.finalMessage();
   const ms = Date.now() - started;
@@ -159,6 +162,8 @@ export async function callClaudeDetailed<S extends z.ZodType>(env: Env, opts: Cl
 
   if (response.stop_reason === 'refusal') throw new ClaudeOutputError(`Claude declined the ${opts.purpose} request`);
   if (response.stop_reason === 'max_tokens') throw new ClaudeOutputError(`Claude ran out of output space during ${opts.purpose}`);
+  // Opus 5.6 and Sonnet 5.6 can stop this way (not in the SDK's types yet). Trying again can work.
+  if ((response.stop_reason as string) === 'schema_enforcement_failed') throw new ClaudeOutputError(`Claude's ${opts.purpose} answer came back incomplete. Please try again.`);
   const text = response.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
   let json: unknown;
   try {

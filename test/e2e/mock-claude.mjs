@@ -57,7 +57,7 @@ function reply(body) {
     // Each model reads a little differently, so comparisons have something to show:
     // Haiku misreads Matilda (confidently) and misses Spot; Sonnet is unsure about Spot.
     const haiku = body.model === 'claude-haiku-5-5';
-    const sonnet = body.model === 'claude-sonnet-5-5';
+    const sonnet = body.model.startsWith('claude-sonnet');
     return {
       spines: [
         spine(0, { spine_text: 'MATILDA ROALD DAHL', title: haiku ? 'Matlock' : 'Matilda', author: 'Roald Dahl', confidence: 'high' }),
