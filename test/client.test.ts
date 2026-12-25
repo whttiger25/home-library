@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { changedFields, toForm, type FormSource } from '../src/client/bookForm';
 import { parseDate } from '../src/client/filters';
-import { parseMoney } from '../src/client/format';
+import { dayHere, parseMoney } from '../src/client/format';
 import { drawableEdge } from '../src/client/image';
 
 const book = (copy: Record<string, unknown> = {}): FormSource => ({
@@ -35,6 +35,9 @@ describe('dates', () => {
   it('a day on its own is that day here, in any time zone', () => {
     const d = parseDate('2026-03-04')!;
     expect([d.getFullYear(), d.getMonth() + 1, d.getDate()]).toEqual([2026, 3, 4]);
+  });
+  it('today is the day on this phone, late in the evening too', () => {
+    expect(dayHere(new Date(2026, 11, 24, 23, 30))).toBe('2026-12-24');
   });
   it('a stored time is UTC', () => {
     expect(parseDate('2026-03-04 05:06:07')!.toISOString()).toBe('2026-03-04T05:06:07.000Z');

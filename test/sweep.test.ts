@@ -241,6 +241,15 @@ describe('what a photo changed', () => {
     await spine(2, 7, 70, 'matched', { copy: 5, shelf: 21 });
     expect((await here()).status).toBe(409);
   });
+
+  it('"Loaned" keeps the date the phone sends (already tomorrow in UTC on an American evening)', async () => {
+    await exec("INSERT INTO copies (id, work_id) VALUES (5, 1)");
+    const lend = (body: Record<string, unknown>) => find.request('/copies/5/not-seen', json('POST', { action: 'loaned', loaned_to: 'Sam', ...body }), env);
+    expect((await lend({ loaned_at: '2026-12-24' })).status).toBe(200);
+    expect(await one('SELECT status, loaned_at FROM copies WHERE id = 5')).toEqual({ status: 'loaned', loaned_at: '2026-12-24' });
+    await lend({}); // a page opened before this change sends none
+    expect(((await one('SELECT loaned_at FROM copies WHERE id = 5')) as { loaned_at: string }).loaned_at).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
 });
 
 describe('Ask', () => {

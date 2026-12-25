@@ -374,7 +374,8 @@ find.post('/copies/:id/not-seen', async (c) => {
     .discriminatedUnion('action', [
       z.object({ action: z.literal('given_away') }),
       z.object({ action: z.literal('missing') }),
-      z.object({ action: z.literal('loaned'), loaned_to: z.string().trim().min(1).max(100) }),
+      // The date comes from the phone: here it is already tomorrow on an American evening.
+      z.object({ action: z.literal('loaned'), loaned_to: z.string().trim().min(1).max(100), loaned_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }),
       z.object({ action: z.literal('still_here'), placement_id: z.number().int() }),
     ])
     .parse(await c.req.json());
@@ -387,7 +388,7 @@ find.post('/copies/:id/not-seen', async (c) => {
     await run(db, "UPDATE copies SET status = 'on_shelf', loaned_to = NULL, loaned_at = NULL, updated_at = datetime('now') WHERE id = ?", id);
     await recomputePositions(db, [p.shelf_id]);
   } else if (body.action === 'loaned') {
-    await run(db, "UPDATE copies SET status = 'loaned', loaned_to = ?, loaned_at = date('now'), updated_at = datetime('now') WHERE id = ?", body.loaned_to, id);
+    await run(db, "UPDATE copies SET status = 'loaned', loaned_to = ?, loaned_at = COALESCE(?, date('now')), updated_at = datetime('now') WHERE id = ?", body.loaned_to, body.loaned_at ?? null, id);
   } else {
     await run(db, "UPDATE copies SET status = ?, updated_at = datetime('now') WHERE id = ?", body.action, id);
   }

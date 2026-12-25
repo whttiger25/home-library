@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api';
 import { reloadCatalog } from '../catalog';
+import { dayHere } from '../format';
 import { Loading, messageOf, useBack, useLoad } from '../components/Loading';
 
 interface Loc {
@@ -175,7 +176,7 @@ export function Changes() {
                   className="row"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    if (borrower.trim()) decide(n.copy_id, { action: 'loaned', loaned_to: borrower.trim() }, `Loaned to ${borrower.trim()}`);
+                    if (borrower.trim()) decide(n.copy_id, { action: 'loaned', loaned_to: borrower.trim(), loaned_at: dayHere() }, `Loaned to ${borrower.trim()}`);
                   }}
                 >
                   <input placeholder="Loaned to…" value={borrower} onChange={(e) => setBorrower(e.target.value)} autoFocus />

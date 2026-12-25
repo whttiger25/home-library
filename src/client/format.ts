@@ -4,3 +4,9 @@ export function parseMoney(s: string): number | null {
   const n = Number(t);
   return t !== '' && Number.isFinite(n) && n >= 0 ? n : null;
 }
+
+/** A day as stored (2026-03-04), by the clock where you are rather than UTC. */
+export function dayHere(d = new Date()): string {
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+}
