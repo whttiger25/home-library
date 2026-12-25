@@ -40,13 +40,41 @@ try {
 }
 
 let inflight: Promise<void> | null = null;
+let queued: Promise<void> | null = null;
 let lastLoad = 0;
+let session = 0;
 
+/**
+ * Fetch the catalog again after a change. A load already under way may have read it before the
+ * change was saved, so a fresh one follows it (one is enough, however many changes are waiting).
+ */
 export function reloadCatalog(): Promise<void> {
-  if (inflight) return inflight;
-  set({ loading: true });
+  if (!inflight) return load();
+  queued ??= inflight.then(() => {
+    queued = null;
+    return load();
+  });
+  return queued;
+}
+
+/** Forget the catalog on this phone (signing out). */
+export function clearCatalog() {
+  session++;
+  lastLoad = 0;
+  try {
+    localStorage.removeItem(CACHE_KEY);
+  } catch {
+    /* storage unavailable: nothing was kept */
+  }
+  set({ books: [], review: 0, twoPlaces: [], loaded: false, error: null });
+}
+
+function load(): Promise<void> {
+  const mine = session;
+  set({ loading: true, error: null });
   inflight = api<{ books: CatalogBook[]; review: number; two_places?: TwoPlaces[] }>('/catalog')
     .then((r) => {
+      if (mine !== session) return; // signed out meanwhile
       lastLoad = Date.now();
       set({ books: r.books, review: r.review, twoPlaces: r.two_places ?? [], loaded: true, loading: false, error: null });
       try {
@@ -72,7 +100,7 @@ export function useCatalog(): State {
     () => state,
   );
   useEffect(() => {
-    if (Date.now() - lastLoad > 15_000) reloadCatalog().then(() => backfillSpineColors());
+    if (Date.now() - lastLoad > 15_000) (inflight ?? load()).then(() => backfillSpineColors());
   }, []);
   return s;
 }

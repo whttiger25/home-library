@@ -175,6 +175,16 @@ input::-webkit-date-and-time-value {
 .warn-text {
   color: var(--warn);
 }
+/* A failure on a long page: stays in view wherever you were tapping. */
+.sticky-error {
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--error-bg);
+}
 
 /* controls */
 input,
@@ -1168,6 +1178,8 @@ details summary {
   width: 100%;
   justify-content: center;
   text-align: center;
+  padding: 8px 4px; /* "📷 Add cover" fits the width of the cover */
+  font-size: 0.8rem;
 }
 .cover-column .cover-actions .link {
   margin: 0;

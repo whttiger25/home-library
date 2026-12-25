@@ -50,7 +50,7 @@ export async function handleJob(env: Env, job: Job): Promise<void> {
  */
 async function relookup(env: Env, reviewIds: number[]): Promise<void> {
   const newWorks: number[] = [];
-  for (const rid of reviewIds) {
+  const failed = await eachSpine(reviewIds, async (rid) => {
     const item = await first<{
       id: number; state: string; placement_id: number; confidence: string; match_state: string; current: number;
       read_title: string | null; read_author: string | null; read_language: string | null; read_notes: string | null;
@@ -60,13 +60,13 @@ async function relookup(env: Env, reviewIds: number[]): Promise<void> {
          FROM review_items ri JOIN placements p ON p.id = ri.placement_id WHERE ri.id = ?`,
       rid,
     );
-    if (!item || item.state === 'resolved' || item.match_state !== 'review' || !item.current || !item.read_title?.trim()) continue;
+    if (!item || item.state === 'resolved' || item.match_state !== 'review' || !item.current || !item.read_title?.trim()) return;
     const mine = await catalogCandidates(env.DB, { title: item.read_title, author: item.read_author, language: item.read_language });
     const known = catalogAutoMatch(item.confidence, { title: item.read_title, author: item.read_author }, mine);
     if (known) {
       if ((await linkPlacement(env.DB, item.placement_id, known.work_id)) != null)
         await run(env.DB, "UPDATE review_items SET state = 'resolved', resolution = ?, resolved_at = datetime('now') WHERE id = ? AND state != 'resolved'", `matched your catalog: ${known.title}`, rid);
-      continue;
+      return;
     }
     const candidates = await findCandidates({ title: item.read_title, author: item.read_author, language: item.read_language });
     const best = candidates[0];
@@ -79,10 +79,27 @@ async function relookup(env: Env, reviewIds: number[]): Promise<void> {
     } else {
       await run(env.DB, 'UPDATE review_items SET candidates = ? WHERE id = ?', JSON.stringify([readAsCandidate(item), ...mine, ...candidates].slice(0, 5)), rid);
     }
-  }
+  });
   for (let i = 0; i < newWorks.length; i += CLASSIFY_BATCH) {
     await env.JOBS.send({ type: 'classify', workIds: newWorks.slice(i, i + CLASSIFY_BATCH) });
   }
+  if (failed) throw failed;
+}
+
+/**
+ * Run a step for each spine in a job. One that fails doesn't stop the others: the first error is
+ * returned, for the caller to throw once the rest is saved, so the job is retried for what's left.
+ */
+async function eachSpine(ids: number[], step: (id: number) => Promise<void>): Promise<Error | null> {
+  let failed: Error | null = null;
+  for (const id of ids) {
+    try {
+      await step(id);
+    } catch (e) {
+      failed ??= e instanceof Error ? e : new Error(String(e));
+    }
+  }
+  return failed;
 }
 
 /**
@@ -94,6 +111,32 @@ export async function classifyUnclassified(env: Env, max = 200): Promise<number>
   const ids = (await all<{ id: number }>(env.DB, 'SELECT id FROM works WHERE classified = 0 ORDER BY id LIMIT ?', max)).map((r) => r.id);
   for (let i = 0; i < ids.length; i += CLASSIFY_BATCH) await env.JOBS.send({ type: 'classify', workIds: ids.slice(i, i + CLASSIFY_BATCH) });
   return ids.length;
+}
+
+/**
+ * Put a photo's unfinished work back in the queue: sections not read yet and books not matched yet.
+ * For a photo stuck part-way because a job was lost (a job skips anything already done, so nothing
+ * is read or added twice).
+ */
+export async function resumeReading(env: Env, photoId: number, baseUrl: string): Promise<void> {
+  const unread = await all<{ id: number }>(env.DB, "SELECT id FROM photo_crops WHERE photo_id = ? AND status = 'uploaded' AND key IS NOT NULL", photoId);
+  await queueSections(env, unread.map((r) => r.id), baseUrl);
+  await queueMatching(env, (await all<{ id: number }>(env.DB, "SELECT id FROM placements WHERE photo_id = ? AND current = 1 AND match_state = 'pending'", photoId)).map((r) => r.id));
+  await maybeFinishPhoto(env, photoId);
+}
+
+/** Queue shelf sections for reading. (A queue takes at most 100 messages at once.) */
+export async function queueSections(env: Env, cropIds: number[], baseUrl: string): Promise<void> {
+  for (let i = 0; i < cropIds.length; i += 100) {
+    await env.JOBS.sendBatch(cropIds.slice(i, i + 100).map((cropId) => ({ body: { type: 'read_crop' as const, cropId, baseUrl } })));
+  }
+}
+
+/** Queue spines for matching to books. */
+export async function queueMatching(env: Env, placementIds: number[]): Promise<void> {
+  for (let i = 0; i < placementIds.length; i += MATCH_BATCH) {
+    await env.JOBS.send({ type: 'match', placementIds: placementIds.slice(i, i + MATCH_BATCH) });
+  }
 }
 
 /** Errors that retrying will not fix. */
@@ -116,6 +159,13 @@ export async function failJob(env: Env, job: Job, error: string): Promise<void> 
     for (const id of job.placementIds) {
       await sendToReview(env, id, `Lookup failed: ${error}`, []);
     }
+    // These may have been the last ones the photo was waiting for.
+    const photos = await all<{ photo_id: number }>(
+      env.DB,
+      `SELECT DISTINCT photo_id FROM placements WHERE photo_id IS NOT NULL AND ${inIds('id')}`,
+      jsonIds(job.placementIds),
+    );
+    for (const p of photos) await maybeFinishPhoto(env, p.photo_id);
   } else if (job.type === 'backup_table') {
     // The run never completes, so the last backup time doesn't move and the app's 8-day warning shows.
     console.error(`backup ${job.stamp}: saving ${job.table} failed for good: ${error}`);
@@ -139,8 +189,11 @@ async function compareCrop(env: Env, runId: number, baseUrl: string): Promise<vo
        FROM comparison_runs cr JOIN photo_crops c ON c.id = cr.crop_id WHERE cr.id = ?`,
     runId,
   );
-  const variant = r ? parseVariant(r.model) : null;
-  if (!r || r.status !== 'queued' || !variant) return;
+  if (!r) return;
+  // Already read (a retry, or the job delivered twice): it may only be the finishing that failed.
+  if (r.status !== 'queued') return maybeFinishComparison(env, r.comparison_id);
+  const variant = parseVariant(r.model);
+  if (!variant) throw new Error(`unknown model: ${r.model}`);
   const prompt = readShelfPrompt(r.px_w, r.px_h, variant.prompt);
   const res = await callClaudeDetailed(env, {
     purpose: 'read_shelf',
@@ -203,6 +256,12 @@ async function readCrop(env: Env, cropId: number, baseUrl: string): Promise<void
   const shelf = await first<{ id: number }>(env.DB, 'SELECT id FROM shelves WHERE bookcase_id = ? AND idx = ?', photo.bookcase_id, crop.shelf_idx);
   if (!shelf) throw new Error('shelf missing');
 
+  // Read meanwhile by another delivery of the same job? Then keep that reading (its books may
+  // already be matched). Or the photo was deleted while Claude was reading.
+  const now = await first<{ status: string }>(env.DB, 'SELECT status FROM photo_crops WHERE id = ?', cropId);
+  if (!now) return;
+  if (now.status === 'done') return afterSectionRead(env, photo, crop.shelf_idx, cropId);
+
   // Idempotent on retry: remove anything a previous attempt inserted for this crop.
   await run(env.DB, 'DELETE FROM placements WHERE crop_id = ?', cropId);
 
@@ -249,9 +308,7 @@ async function afterSectionRead(env: Env, photo: { id: number; bookcase_id: numb
   if (photo.part !== 'whole') await dedupeHalves(env, photo.id, photo.bookcase_id, photo.part, shelfIdx, shelf.id);
   if (cropId != null) {
     const waiting = (await all<{ id: number }>(env.DB, "SELECT id FROM placements WHERE crop_id = ? AND current = 1 AND match_state = 'pending'", cropId)).map((r) => r.id);
-    for (let i = 0; i < waiting.length; i += MATCH_BATCH) {
-      await env.JOBS.send({ type: 'match', placementIds: waiting.slice(i, i + MATCH_BATCH) });
-    }
+    await queueMatching(env, waiting);
   }
   await recomputePositions(env.DB, [shelf.id]);
   await maybeFinishPhoto(env, photo.id);
@@ -456,18 +513,19 @@ export function readAsCandidate(p: { read_title: string | null; read_author: str
 async function matchPlacements(env: Env, placementIds: number[]): Promise<void> {
   const newWorks: number[] = [];
   const photoIds = new Set<number>();
-  for (const id of placementIds) {
+  const failed = await eachSpine(placementIds, async (id) => {
     const p = await first<{
-      id: number; photo_id: number; match_state: string; confidence: string;
+      id: number; photo_id: number; match_state: string; confidence: string; current: number;
       read_title: string | null; read_author: string | null; read_language: string | null; read_notes: string | null;
     }>(env.DB, 'SELECT * FROM placements WHERE id = ?', id);
-    if (!p || p.match_state !== 'pending') continue;
-    photoIds.add(p.photo_id);
+    if (!p) return;
+    photoIds.add(p.photo_id); // even if already settled: on a retry, only finishing the photo may be left
+    if (p.match_state !== 'pending' || !p.current) return;
 
     const title = (p.read_title ?? '').trim();
     if (!title) {
       await sendToReview(env, id, p.read_notes ? `Spine unreadable (${p.read_notes})` : 'Spine unreadable', []);
-      continue;
+      return;
     }
 
     // Your own catalog first: a rescanned book (including one identified by hand that no database
@@ -476,7 +534,7 @@ async function matchPlacements(env: Env, placementIds: number[]): Promise<void> 
     const known = catalogAutoMatch(p.confidence, { title, author: p.read_author }, mine);
     if (known) {
       await linkPlacement(env.DB, id, known.work_id);
-      continue;
+      return;
     }
 
     const candidates = await findCandidates({ title, author: p.read_author, language: p.read_language });
@@ -504,11 +562,12 @@ async function matchPlacements(env: Env, placementIds: number[]): Promise<void> 
               : 'Best match is not a close fit';
       await sendToReview(env, id, reason, [read, ...mine, ...candidates].slice(0, 5));
     }
-  }
+  });
   for (let i = 0; i < newWorks.length; i += CLASSIFY_BATCH) {
     await env.JOBS.send({ type: 'classify', workIds: newWorks.slice(i, i + CLASSIFY_BATCH) });
   }
   for (const pid of photoIds) await maybeFinishPhoto(env, pid);
+  if (failed) throw failed;
 }
 
 // ---------------------------------------------------------------- classify
@@ -582,7 +641,8 @@ export async function maybeFinishPhoto(env: Env, photoId: number): Promise<void>
     photoId,
   );
   if (!crops || crops.total === 0 || (crops.open ?? 0) > 0) return;
-  const pending = await first<{ n: number }>(env.DB, "SELECT COUNT(*) AS n FROM placements WHERE photo_id = ? AND match_state = 'pending'", photoId);
+  // Only current ones: a spine a newer photo has already replaced will never be matched.
+  const pending = await first<{ n: number }>(env.DB, "SELECT COUNT(*) AS n FROM placements WHERE photo_id = ? AND match_state = 'pending' AND current = 1", photoId);
   if ((pending?.n ?? 0) > 0) return;
 
   const shelves = await all<{ shelf_id: number }>(

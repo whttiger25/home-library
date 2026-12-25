@@ -264,36 +264,39 @@ organize.post('/reorganize/propose', async (c) => {
   return c.json({ id: id!.id, schemes });
 });
 
-/** Pick a scheme: compute the exact target layout and moving plan from the shelves as they are now. */
-async function activate(env: Env, planId: number, index: number) {
+/**
+ * Pick a scheme: compute the exact target layout and moving plan from the shelves as they are now,
+ * with nothing ticked off yet. False if there's no such scheme.
+ */
+async function activate(env: Env, planId: number, index: number): Promise<boolean> {
   const row = await first<{ schemes: string }>(env.DB, 'SELECT schemes FROM plans WHERE id = ?', planId);
   const scheme = parseJson<Scheme[]>(row?.schemes, [])[index];
-  if (!scheme) throw new Error('scheme not found');
+  if (!scheme) return false;
   const inp = await plannerInputs(env.DB);
-  const { layout, moves } = evaluate(inp, scheme);
+  // A bookcase may have been deleted since this was suggested: its sections can then go anywhere.
+  const valid = new Set(inp.bookcases.map((b) => b.id));
+  const { layout, moves } = evaluate(inp, { ...scheme, sections: scheme.sections.map((s) => clean(s, valid)) });
   await env.DB.batch([
     env.DB.prepare("UPDATE plans SET status = 'discarded', updated_at = datetime('now') WHERE status = 'active' AND id != ?").bind(planId),
-    env.DB.prepare("UPDATE plans SET status = 'active', chosen = ?, layout = ?, steps = ?, updated_at = datetime('now') WHERE id = ?").bind(
+    env.DB.prepare("UPDATE plans SET status = 'active', chosen = ?, layout = ?, steps = ?, done = '[]', updated_at = datetime('now') WHERE id = ?").bind(
       index, JSON.stringify(layout), JSON.stringify(moves), planId,
     ),
   ]);
+  return true;
 }
 
 organize.post('/plans/:id/choose', async (c) => {
   const { index } = z.object({ index: z.number().int().min(0) }).parse(await c.req.json());
-  const id = Number(c.req.param('id'));
-  await run(c.env.DB, "UPDATE plans SET done = '[]' WHERE id = ?", id);
-  await activate(c.env, id, index);
+  if (!(await activate(c.env, Number(c.req.param('id')), index))) return c.json({ error: 'That suggestion no longer exists.' }, 404);
   return c.json({ ok: true });
 });
 
-/** Re-plan the remaining moves from where the books are now (e.g. after rescanning). Keeps ticks. */
+/** Re-plan the remaining moves from where the books are now (e.g. after rescanning). The new steps start unticked. */
 organize.post('/plans/:id/recompute', async (c) => {
   const id = Number(c.req.param('id'));
   const p = await first<{ chosen: number | null }>(c.env.DB, 'SELECT chosen FROM plans WHERE id = ?', id);
   if (p?.chosen == null) return c.json({ error: 'No scheme chosen' }, 409);
-  await run(c.env.DB, "UPDATE plans SET done = '[]' WHERE id = ?", id);
-  await activate(c.env, id, p.chosen);
+  if (!(await activate(c.env, id, p.chosen))) return c.json({ error: 'That suggestion no longer exists.' }, 404);
   return c.json({ ok: true });
 });
 
@@ -301,12 +304,16 @@ organize.post('/plans/:id/steps/:step', async (c) => {
   const { done } = z.object({ done: z.boolean() }).parse(await c.req.json());
   const id = Number(c.req.param('id'));
   const step = c.req.param('step');
-  const p = await first<{ done: string }>(c.env.DB, 'SELECT done FROM plans WHERE id = ?', id);
-  if (!p) return c.json({ error: 'not found' }, 404);
-  const set = new Set(parseJson<string[]>(p.done, []));
-  if (done) set.add(step);
-  else set.delete(step);
-  await run(c.env.DB, "UPDATE plans SET done = ?, updated_at = datetime('now') WHERE id = ?", JSON.stringify([...set]), id);
+  if (!(await first(c.env.DB, 'SELECT id FROM plans WHERE id = ?', id))) return c.json({ error: 'not found' }, 404);
+  // Changed in one go in the database: two quick ticks (or two phones) can't undo each other.
+  await run(
+    c.env.DB,
+    done
+      ? "UPDATE plans SET done = json_insert(done, '$[#]', ?1), updated_at = datetime('now') WHERE id = ?2 AND NOT EXISTS (SELECT 1 FROM json_each(plans.done) WHERE value = ?1)"
+      : "UPDATE plans SET done = (SELECT json_group_array(value) FROM json_each(plans.done) WHERE value != ?1), updated_at = datetime('now') WHERE id = ?2",
+    step,
+    id,
+  );
   return c.json({ ok: true });
 });
 
@@ -333,11 +340,12 @@ organize.get('/plans/previous', async (c) => {
 organize.get('/plans/current', async (c) => {
   const db = c.env.DB;
   const active = await first<Record<string, unknown>>(db, "SELECT * FROM plans WHERE status = 'active' ORDER BY id DESC LIMIT 1");
-  // Proposals newer than the plan in progress are shown alongside it until one is chosen.
+  // Suggestions newer than any plan chosen so far (shown alongside the one in progress, if any).
+  // Older ones stay under Previous suggestions, rather than coming back once a plan is finished.
   const newest = await first<Record<string, unknown>>(
     db,
-    "SELECT * FROM plans WHERE status = 'proposed' AND id > ? ORDER BY id DESC LIMIT 1",
-    (active?.id as number | undefined) ?? 0,
+    `SELECT * FROM plans WHERE status = 'proposed' AND id > COALESCE((SELECT MAX(id) FROM plans WHERE status != 'proposed'), 0)
+      ORDER BY id DESC LIMIT 1`,
   );
   const proposal = active && newest ? { ...newest, schemes: parseJson(newest.schemes, []) } : null;
   const plan = active ?? newest;

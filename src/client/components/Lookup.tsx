@@ -4,6 +4,7 @@ import type { Candidate } from '../../shared/types';
 import { languageName } from '../../shared/types';
 import { api, imgUrl } from '../api';
 import { loadBitmap, resizeToJpeg } from '../image';
+import { messageOf } from './Loading';
 
 export function CandidateList({ candidates, onPick, busy }: { candidates: Candidate[]; onPick: (c: Candidate) => void; busy?: boolean }) {
   if (candidates.length === 0) return <p className="muted">No suggestions yet.</p>;
@@ -55,7 +56,10 @@ function sourceProblems(sources?: Record<string, string>): string {
 }
 
 async function decodeBarcode(file: File): Promise<string | null> {
-  const { BrowserMultiFormatReader } = await import('@zxing/browser');
+  const { BrowserMultiFormatReader } = await import('@zxing/browser').catch(() => {
+    // The app was updated since this page was opened, or the connection dropped.
+    throw new Error('Couldn’t load the barcode reader. Close the app, open it again and retry (or type the ISBN).');
+  });
   const url = URL.createObjectURL(file);
   try {
     const result = await new BrowserMultiFormatReader().decodeFromImageUrl(url);
@@ -86,7 +90,7 @@ export function FallbackPanel({ onCandidates, initialTitle = '', initialAuthor =
     try {
       await fn();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(messageOf(e));
     } finally {
       setBusy(null);
     }
@@ -137,16 +141,32 @@ export function FallbackPanel({ onCandidates, initialTitle = '', initialAuthor =
       onCandidates([...r.candidates, typed], r.candidates.length ? undefined : `Nothing found online${why ? ` (${why})` : ''}; you can still use what you typed.`);
     });
 
+  // Clearing the input lets the same photo be chosen again after a failed try.
+  const photoInput = (use: (file: File) => void) => (
+    <input
+      type="file"
+      accept="image/*"
+      capture="environment"
+      hidden
+      disabled={busy !== null}
+      onChange={(e) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (file) use(file);
+      }}
+    />
+  );
+
   return (
     <div className="fallbacks">
       <div className="row wrap">
-        <label className={`button ${busy === 'cover' ? 'busy' : ''}`}>
+        <label className={`button ${busy ? 'busy' : ''}`}>
           {busy === 'cover' ? 'Reading cover…' : 'Photo of cover'}
-          <input type="file" accept="image/*" capture="environment" hidden onChange={(e) => e.target.files?.[0] && onCover(e.target.files[0])} />
+          {photoInput(onCover)}
         </label>
-        <label className={`button ${busy === 'barcode' ? 'busy' : ''}`}>
+        <label className={`button ${busy ? 'busy' : ''}`}>
           {busy === 'barcode' ? 'Reading barcode…' : 'Photo of barcode'}
-          <input type="file" accept="image/*" capture="environment" hidden onChange={(e) => e.target.files?.[0] && onBarcode(e.target.files[0])} />
+          {photoInput(onBarcode)}
         </label>
       </div>
       <form

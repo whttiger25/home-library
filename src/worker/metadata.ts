@@ -96,10 +96,14 @@ export async function olSearch(title: string, author?: string, lang?: string): P
   attempts.push({ title });
   for (const a of attempts) {
     const r = await getJson<{ docs: OlDoc[] }>(`https://openlibrary.org/search.json?${new URLSearchParams({ ...a, limit: '10', fields: OL_FIELDS })}`);
-    if (r && r.docs.length) return r.docs.map((d) => fromOl(d, lang));
+    const docs = (r?.docs ?? []).filter((d) => d.title);
+    if (docs.length) return docs.map((d) => fromOl(d, lang));
   }
   return [];
 }
+
+/** Google sometimes lists a volume with no title; it can't be matched to anything. */
+const titled = (items: GbVolume[] | undefined) => (items ?? []).filter((v) => v.volumeInfo?.title);
 
 interface GbVolume {
   id: string;
@@ -147,7 +151,8 @@ export async function gbSearch(title: string, author?: string, lang?: string): P
     const p = new URLSearchParams({ q, maxResults: '10', printType: 'books' });
     if (lang) p.set('langRestrict', lang);
     const r = await getJson<{ items?: GbVolume[] }>(`https://www.googleapis.com/books/v1/volumes?${p}${gbAuth()}`);
-    if (r?.items?.length) return r.items.map(fromGb);
+    const items = titled(r?.items);
+    if (items.length) return items.map(fromGb);
   }
   return [];
 }
@@ -191,13 +196,14 @@ export async function lookupIsbn(raw: string): Promise<Candidate[]> {
   // 2. Open Library search index.
   for (const v of variants) {
     const ol = await getJson<{ docs: OlDoc[] }>(`https://openlibrary.org/search.json?${new URLSearchParams({ isbn: v, limit: '1', fields: OL_FIELDS })}`);
-    if (ol?.docs.length) return ol.docs.map((d) => ({ ...fromOl(d), isbn, score: 1 }));
+    if (ol?.docs?.[0]?.title) return ol.docs.map((d) => ({ ...fromOl(d), isbn, score: 1 }));
   }
 
   // 3. Google Books.
   for (const v of variants) {
     const gb = await getJson<{ items?: GbVolume[] }>(`https://www.googleapis.com/books/v1/volumes?q=isbn:${v}${gbAuth()}`);
-    if (gb?.items?.length) return gb.items.slice(0, 1).map((x) => ({ ...fromGb(x), isbn, score: 1 }));
+    const items = titled(gb?.items);
+    if (items.length) return items.slice(0, 1).map((x) => ({ ...fromGb(x), isbn, score: 1 }));
   }
   return [];
 }

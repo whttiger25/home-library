@@ -13,6 +13,8 @@ export function fakeD1(): D1Database {
       bind: (...p: unknown[]) => {
         // Like D1: at most 100 bound values per query (plain SQLite allows far more).
         if (p.length > 100) throw new Error(`D1_ERROR: too many SQL variables (${p.length}; D1 allows 100)`);
+        // Like D1: LIKE patterns of at most 50 bytes (plain SQLite allows 50,000).
+        if (/\bLIKE \?/i.test(q) && p.some((v) => typeof v === 'string' && Buffer.byteLength(v) > 50)) throw new Error('D1_ERROR: LIKE or GLOB pattern too complex');
         params = p;
         return stmt;
       },

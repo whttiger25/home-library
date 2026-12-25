@@ -1,12 +1,19 @@
 // Text normalization and fuzzy matching, used to pick metadata matches and de-duplicate books.
 
+/** A letter of another alphabet (Cyrillic, Greek, Hebrew, Chinese…). */
+const OTHER_SCRIPT = /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u;
+/** What to drop from text in another alphabet: everything but letters, digits and their marks. */
+const NOT_WORDS = /(?![a-z0-9ñ ー])(?:[^\p{L}\p{N}\p{M}]|\p{Script=Latin}|\p{Script=Common})+/gu;
+
 export function normalize(s: string | null | undefined): string {
-  return (s ?? '')
+  const t = (s ?? '')
     .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '') // strip accents: "Mónica" -> "monica"
+    .replace(/[\u0300-\u036f]/g, '') // strip accents: "Mónica" -> "monica"
     .toLowerCase()
-    .replace(/&/g, ' and ')
-    .replace(/[^a-z0-9ñ ]+/g, ' ')
+    .replace(/&/g, ' and ');
+  // Titles in other alphabets keep their own letters; stripped to nothing, they'd all look the same.
+  return t
+    .replace(OTHER_SCRIPT.test(t) ? NOT_WORDS : /[^a-z0-9ñ ]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -45,7 +52,6 @@ export function similarity(a: string, b: string): number {
   return (2 * overlap) / total;
 }
 
-/** Title similarity that tolerates a spine showing only the main title (no subtitle). */
 /**
  * Database titles often put the series and volume in front ("Marcus Pocus 3. La maldición de los
  * elfos", "Magic Tree House #1: Dinosaurs Before Dark") while the spine prints just the title.
@@ -59,10 +65,14 @@ export function withoutSeriesPrefix(title: string): string | null {
 /** Title similarity that tolerates a spine without the subtitle, or without a series/volume prefix. */
 export function titleSimilarity(read: string, candidate: string): number {
   const full = similarity(read, candidate);
-  const main = candidate.split(/[:(\-–—]/)[0];
+  // The part before a colon, bracket or dash; a hyphen inside a word ("Spider-Man") isn't a dash.
+  const main = candidate.split(/[:(–—]|\s-|-\s/)[0];
   const rest = withoutSeriesPrefix(candidate);
   return Math.max(full, main.trim() ? similarity(read, main) : 0, rest ? similarity(read, rest) : 0);
 }
+
+/** Does this credit contain the name? Very short names ("Li", "Xu") only count as whole words. */
+const contains = (credit: string, name: string) => (name.length < 4 ? ` ${credit} `.includes(` ${name} `) : credit.includes(name));
 
 /** Last-name based author similarity; 0.5 when either side is unknown. */
 export function authorSimilarity(read: string | null | undefined, authors: string[]): number {
@@ -73,7 +83,7 @@ export function authorSimilarity(read: string | null | undefined, authors: strin
     const na = normalize(a);
     if (!na) continue;
     const last = na.split(' ').pop()!;
-    if (r.includes(last) || na.includes(r)) best = Math.max(best, 1);
+    if (contains(r, last) || contains(na, r)) best = Math.max(best, 1);
     else best = Math.max(best, similarity(r, na));
   }
   return best;

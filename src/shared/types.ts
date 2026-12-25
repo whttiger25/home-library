@@ -134,6 +134,7 @@ export interface PhotoProgress {
   review: number;
   pending: number;
   replaced: number; // > 0 when this photo was a rescan
+  stalled: number; // 1 when it's still "reading" but nothing has happened for a while
   part: 'whole' | 'left' | 'right';
   duplicates: number; // books also in the other half's photo, counted once
 }

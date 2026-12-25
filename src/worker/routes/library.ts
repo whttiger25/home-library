@@ -43,7 +43,10 @@ library.post('/rooms', async (c) => {
 library.patch('/rooms/:id', async (c) => {
   const body = RoomBody.partial().parse(await c.req.json());
   const id = Number(c.req.param('id'));
-  if (body.name) await run(c.env.DB, 'UPDATE rooms SET name = ? WHERE id = ?', body.name, id);
+  if (body.name) {
+    if (await first(c.env.DB, 'SELECT id FROM rooms WHERE name = ? AND id != ?', body.name, id)) return c.json({ error: `There is already a room called “${body.name}”.` }, 409);
+    await run(c.env.DB, 'UPDATE rooms SET name = ? WHERE id = ?', body.name, id);
+  }
   if (body.notes !== undefined) await run(c.env.DB, 'UPDATE rooms SET notes = ? WHERE id = ?', body.notes ?? null, id);
   return c.json({ ok: true });
 });
@@ -84,8 +87,16 @@ library.patch('/bookcases/:id', async (c) => {
   const body = BookcaseBody.partial().parse(await c.req.json());
   const id = Number(c.req.param('id'));
   const db = c.env.DB;
-  if (body.name !== undefined) await run(db, 'UPDATE bookcases SET name = ? WHERE id = ?', body.name, id);
-  if (body.room_id !== undefined) await run(db, 'UPDATE bookcases SET room_id = ? WHERE id = ?', body.room_id, id);
+  const now = await first<{ name: string; room_id: number }>(db, 'SELECT name, room_id FROM bookcases WHERE id = ?', id);
+  if (!now) return c.json({ error: 'not found' }, 404);
+  if (body.name !== undefined || body.room_id !== undefined) {
+    const name = body.name ?? now.name;
+    const roomId = body.room_id ?? now.room_id;
+    if (!(await first(db, 'SELECT id FROM rooms WHERE id = ?', roomId))) return c.json({ error: 'That room no longer exists.' }, 404);
+    if (await first(db, 'SELECT id FROM bookcases WHERE room_id = ? AND name = ? AND id != ?', roomId, name, id))
+      return c.json({ error: `That room already has a bookcase called “${name}”.` }, 409);
+    await run(db, 'UPDATE bookcases SET name = ?, room_id = ? WHERE id = ?', name, roomId, id);
+  }
   if (body.notes !== undefined) await run(db, 'UPDATE bookcases SET notes = ? WHERE id = ?', body.notes ?? null, id);
   if (body.rules !== undefined) await run(db, 'UPDATE bookcases SET rules = ? WHERE id = ?', body.rules ?? null, id);
   if (body.shelf_count !== undefined) {
@@ -105,7 +116,12 @@ library.delete('/bookcases/:id', async (c) => {
   if ((n?.n ?? 0) > 0) return c.json({ error: 'This bookcase still has books. Delete its photos first.' }, 409);
   const photos = await first<{ n: number }>(c.env.DB, 'SELECT COUNT(*) AS n FROM photos WHERE bookcase_id = ?', id);
   if ((photos?.n ?? 0) > 0) return c.json({ error: 'Delete this bookcase’s photos first.' }, 409);
-  await run(c.env.DB, 'DELETE FROM bookcases WHERE id = ?', id);
+  // Old sightings here (no longer current) go with the bookcase; the books themselves stay.
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM placements WHERE shelf_id IN (SELECT id FROM shelves WHERE bookcase_id = ?)').bind(id),
+    c.env.DB.prepare('DELETE FROM shelves WHERE bookcase_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM bookcases WHERE id = ?').bind(id),
+  ]);
   return c.json({ ok: true });
 });
 

@@ -53,8 +53,16 @@ export async function cropToJpeg(bmp: ImageBitmap, r: Rect, maxEdge = MAX_VISION
   return { blob: await toJpeg(c, quality), width: w, height: h };
 }
 
-/** Full-resolution JPEG of the original (HEIC/PNG are re-encoded; JPEG is kept as-is). */
+/** The most pixels an iPhone will draw at once; a bigger canvas comes out empty. */
+const MAX_CANVAS_PIXELS = 4096 * 4096;
+
+/** The longest edge to use so a width × height image stays within what the phone can draw. */
+export function drawableEdge(width: number, height: number): number {
+  return Math.floor(Math.max(width, height) * Math.min(1, Math.sqrt(MAX_CANVAS_PIXELS / (width * height))));
+}
+
+/** JPEG of the original (HEIC/PNG are re-encoded, as large as the phone can draw; JPEG is kept as-is). */
 export async function originalAsJpeg(file: Blob, bmp: ImageBitmap): Promise<Blob> {
   if (file.type === 'image/jpeg') return file;
-  return (await resizeToJpeg(bmp, 99999, 0.92)).blob;
+  return (await resizeToJpeg(bmp, drawableEdge(bmp.width, bmp.height), 0.92)).blob;
 }

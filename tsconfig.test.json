@@ -18,6 +18,7 @@
     "test/robustness.test.ts",
     "test/budget.test.ts",
     "test/claude.test.ts",
-    "test/two-places.test.ts"
+    "test/two-places.test.ts",
+    "test/sweep.test.ts"
   ]
 }

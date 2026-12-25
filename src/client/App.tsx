@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
-import { BrowserRouter, NavLink, Route, Routes, useLocation } from 'react-router-dom';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { BrowserRouter, Link, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { ReadOnlyContext, ReadOnlyToast, setReadOnlyFlag } from './access';
 import type { ModelId, TaskId } from '../shared/models';
-import { api, setUnauthorizedHandler } from './api';
+import { api, ApiError, setUnauthorizedHandler } from './api';
+import { ErrorBoundary, Loading, messageOf } from './components/Loading';
 import { AddBook } from './pages/AddBook';
 import { BookDetail } from './pages/BookDetail';
 import { Bookcase } from './pages/Bookcase';
@@ -30,14 +31,21 @@ export interface Me {
 export function App() {
   const [me, setMe] = useState<Me | null | 'loading'>('loading');
   const [reviewCount, setReviewCount] = useState(0);
+  const [problem, setProblem] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
+  /** Runs every 30 seconds too. Only "not signed in" shows the login page: a lost connection must
+   *  not sign you out in the middle of typing something. Resolves to what went wrong, if anything. */
+  const refresh = useCallback(async (): Promise<string | null> => {
     try {
       const m = await api<Me>('/me');
       setMe(m);
       setReviewCount(m.review_waiting ?? 0);
-    } catch {
-      setMe(null);
+      setProblem(null);
+      return null;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) setMe(null);
+      setProblem(messageOf(e));
+      return messageOf(e);
     }
   }, []);
 
@@ -48,7 +56,16 @@ export function App() {
     return () => clearInterval(t);
   }, [refresh]);
 
-  if (me === 'loading') return <div className="center muted">Loading…</div>;
+  if (me === 'loading') {
+    return problem ? (
+      <div className="login">
+        <h1>Home Library</h1>
+        <Loading error={problem} retry={refresh} />
+      </div>
+    ) : (
+      <div className="center muted">Loading…</div>
+    );
+  }
   if (me === null) return <Login onDone={refresh} />;
 
   const overAlert = me.budget.spent >= me.budget.alert;
@@ -77,6 +94,7 @@ export function App() {
           </div>
         )}
         <main>
+          <PageGuard>
           <Routes>
             <Route path="/" element={<Library />} />
             <Route path="/scan" element={<Scan />} />
@@ -90,7 +108,9 @@ export function App() {
             <Route path="/organize" element={<Organize />} />
             <Route path="/two-places" element={<TwoPlaces />} />
             <Route path="/settings" element={<Settings me={me} onChange={refresh} />} />
+            <Route path="*" element={<NotFound />} />
           </Routes>
+          </PageGuard>
         </main>
         <nav className="tabs">
           <NavLink to="/" end>
@@ -119,6 +139,21 @@ export function App() {
       </div>
     </BrowserRouter>
     </ReadOnlyContext.Provider>
+  );
+}
+
+/** A fault on one page stays on that page; moving to another address starts afresh (also when only
+ *  the book or photo number in the address changes). */
+function PageGuard({ children }: { children: ReactNode }) {
+  const { pathname } = useLocation();
+  return <ErrorBoundary key={pathname}>{children}</ErrorBoundary>;
+}
+
+function NotFound() {
+  return (
+    <div className="card">
+      There’s no page at this address. <Link to="/">Go to the library</Link>
+    </div>
   );
 }
 

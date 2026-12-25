@@ -27,6 +27,8 @@ export interface LocalJob {
   error?: string;
   qualityNote?: string;
   previewUrl?: string;
+  /** Set when a photo never reached the server: sends the same photo again, so it isn't lost. */
+  retry?: () => void;
 }
 
 let jobs: LocalJob[] = [];
@@ -50,12 +52,17 @@ export function useLocalJobs(): LocalJob[] {
 
 /** Drop any in-progress card for a photo that has been deleted. */
 export function forgetPhoto(photoId: number) {
-  jobs = jobs.filter((j) => j.photoId !== photoId);
-  emit();
+  drop((j) => j.photoId === photoId);
 }
 
 export function dismissJob(localId: string) {
-  jobs = jobs.filter((j) => j.localId !== localId);
+  drop((j) => j.localId === localId);
+}
+
+/** Take cards off the list, and let the browser free their photos. */
+function drop(gone: (j: LocalJob) => boolean) {
+  for (const j of jobs) if (gone(j) && j.previewUrl) URL.revokeObjectURL(j.previewUrl);
+  jobs = jobs.filter((j) => !gone(j));
   emit();
 }
 
@@ -117,7 +124,15 @@ export function startScan(file: File, target: ScanTarget) {
     } finally {
       bmp.close();
     }
-  })().catch((e: unknown) => update(localId, { stage: 'error', error: e instanceof Error ? e.message : String(e) }));
+  })().catch((e: unknown) => {
+    // Once the server has the photo, its own card offers Resume; before that, only this phone has it.
+    const sent = jobs.find((j) => j.localId === localId)?.photoId != null;
+    const retry = () => {
+      dismissJob(localId);
+      startScan(file, target);
+    };
+    update(localId, { stage: 'error', error: e instanceof Error ? e.message : String(e), retry: sent ? undefined : retry });
+  });
 }
 
 /**
@@ -125,9 +140,10 @@ export function startScan(file: File, target: ScanTarget) {
  * The original is downloaded again so the crops keep full resolution.
  */
 export function resumeScan(photoId: number, label: string) {
-  if (jobs.some((j) => j.photoId === photoId && j.stage !== 'error')) return;
+  if (jobs.some((j) => j.photoId === photoId && j.stage !== 'error' && j.stage !== 'handed_off')) return; // already on its way
   const localId = crypto.randomUUID();
-  jobs = [{ localId, photoId, label, stage: 'preparing', detail: 'Downloading photo to resume…' }, ...jobs.filter((j) => j.photoId !== photoId)];
+  forgetPhoto(photoId);
+  jobs = [{ localId, photoId, label, stage: 'preparing', detail: 'Downloading photo to resume…' }, ...jobs];
   emit();
   (async () => {
     const info = await api<{ photo: { width: number; height: number }; keys: { key_work: string; key_original: string | null } }>(`/photos/${photoId}`);

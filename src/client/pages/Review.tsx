@@ -6,6 +6,7 @@ import type { Candidate } from '../../shared/types';
 import { languageName } from '../../shared/types';
 import { api, ApiError } from '../api';
 import { reloadCatalog } from '../catalog';
+import { Loading, messageOf } from '../components/Loading';
 import { CandidateList, FallbackPanel } from '../components/Lookup';
 import { CoverPhotoButton } from '../components/CoverPhoto';
 import { positionText } from '../../shared/text';
@@ -48,6 +49,8 @@ export function Review({ onChange }: { onChange: () => void }) {
   const [showFallback, setShowFallback] = useState(false);
   const [busy, setBusy] = useState(false);
   const [relook, setRelook] = useState<string | null>(null);
+  const [relooking, setRelooking] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pulling, setPulling] = useState(false);
   // After accepting a book that has no cover anywhere: offer a photo while it's in your hand.
@@ -60,26 +63,74 @@ export function Review({ onChange }: { onChange: () => void }) {
     setTab(t);
   };
 
-  async function load(keepIndex = true) {
-    const r = await api<{ items: Item[]; counts: { open?: number; deeper?: number } }>(`/review?state=${tab}`);
+  const item = items?.[index];
+  // What's on screen now, for refreshes that arrive later (a background look-up runs for a while,
+  // and you may have changed tab or card since it started).
+  const now = useRef({ tab, itemId: null as number | null });
+  now.current = { tab, itemId: item?.id ?? null };
+  const latest = useRef(0);
+  const onPage = useRef(true);
+  useEffect(() => {
+    onPage.current = true;
+    return () => {
+      onPage.current = false;
+    };
+  }, []);
+
+  async function load(keepCard = true) {
+    const mine = ++latest.current;
+    const forTab = now.current.tab;
+    setLoadError(null);
+    let r: { items: Item[]; counts: { open?: number; deeper?: number } };
+    try {
+      r = await api(`/review?state=${forTab}`);
+    } catch (e) {
+      if (mine === latest.current) setLoadError(messageOf(e));
+      return;
+    }
+    if (mine !== latest.current) return; // a newer list, or the other tab's, is on its way
     setItems(r.items);
     setCounts(r.counts);
-    if (wanted.current != null && !keepIndex) {
+    if (wanted.current != null && !keepCard) {
       const at = r.items.findIndex((x) => x.placement_id === wanted.current);
       if (at >= 0) return setIndex(at);
-      if (tab === 'open') return setTab('deeper'); // it may have been set aside for a deeper look
+      if (forTab === 'open') return setTab('deeper'); // it may have been set aside for a deeper look
       wanted.current = null;
     }
-    if (!keepIndex) setIndex(0);
-    else setIndex((i) => Math.min(i, Math.max(0, r.items.length - 1)));
+    if (!keepCard) return setIndex(0);
+    // Stay on the same card even if others before it have gone; if it has gone itself, on the next one.
+    const at = r.items.findIndex((x) => x.id === now.current.itemId);
+    setIndex((i) => (at >= 0 ? at : Math.min(i, Math.max(0, r.items.length - 1))));
   }
 
   useEffect(() => {
     setItems(null);
+    now.current = { tab, itemId: null };
     load(false);
   }, [tab]);
 
-  const item = items?.[index];
+  /** Search the book databases again for every unsure book, refreshing as results come in. */
+  async function lookUpAgain() {
+    setRelooking(true);
+    try {
+      const r = await api<{ queued: number }>('/review/relookup', { method: 'POST' });
+      if (r.queued === 0) return setRelook('Nothing to look up: none of these have a readable title.');
+      setRelook(`Looking up ${r.queued} book${r.queued === 1 ? '' : 's'} again…`);
+      // Results arrive in the background; refresh a few times as they come in.
+      for (const wait of [8000, 15000, 25000, 40000]) {
+        await new Promise((res) => setTimeout(res, wait));
+        if (!onPage.current) return;
+        await load();
+        onChange();
+        reloadCatalog();
+      }
+      setRelook('Done. Books that now match clearly were added.');
+    } catch (e) {
+      setRelook(messageOf(e));
+    } finally {
+      setRelooking(false);
+    }
+  }
 
   useEffect(() => {
     setExtra(null);
@@ -99,7 +150,7 @@ export function Review({ onChange }: { onChange: () => void }) {
       onChange();
       reloadCatalog();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(messageOf(e));
       // Settled in the background meanwhile: show the up-to-date list.
       if (e instanceof ApiError && e.code === 'stale') {
         await load();
@@ -142,21 +193,10 @@ export function Review({ onChange }: { onChange: () => void }) {
         <div className="row between small">
           <span className="muted">{relook ?? 'Book databases missed some? Search them again for every unsure book.'}</span>
           <button
-            disabled={relook !== null}
-            onClick={async () => {
-              const r = await api<{ queued: number }>('/review/relookup', { method: 'POST' });
-              setRelook(`Looking up ${r.queued} book${r.queued === 1 ? '' : 's'} again…`);
-              // Results arrive in the background; refresh a few times as they come in.
-              for (const wait of [8000, 15000, 25000, 40000]) {
-                await new Promise((res) => setTimeout(res, wait));
-                await load();
-                onChange();
-                reloadCatalog();
-              }
-              setRelook('Done. Books that now match clearly were added.');
-            }}
+            disabled={relooking}
+            onClick={lookUpAgain}
           >
-            Look up again
+            {relooking ? 'Looking up…' : 'Look up again'}
           </button>
         </div>
       )}
@@ -197,7 +237,7 @@ export function Review({ onChange }: { onChange: () => void }) {
         />
       )}
 
-      {!items && <p className="muted">Loading…</p>}
+      {(!items || loadError) && <Loading error={loadError} retry={() => load(items !== null)} />}
       {items && items.length === 0 && <div className="card">Nothing to review here. 🎉</div>}
 
       {item && !pulling && (
@@ -359,7 +399,7 @@ function PullList({ items, onClose, onMoved }: { items: Item[]; onClose: () => v
             await api('/review/deeper', { method: 'POST', json: { ids: items.map((i) => i.id) } });
             onMoved();
           } catch (e) {
-            setError(e instanceof Error ? e.message : String(e));
+            setError(messageOf(e));
             setBusy(false);
           }
         }}

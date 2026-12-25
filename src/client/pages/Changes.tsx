@@ -1,8 +1,9 @@
 // What a rescan changed: added, moved, not seen again (with a decision for each), unchanged.
-import { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
 import { api } from '../api';
 import { reloadCatalog } from '../catalog';
+import { Loading, messageOf, useBack, useLoad } from '../components/Loading';
 
 interface Loc {
   room: string;
@@ -34,16 +35,14 @@ const DONE_LABEL: Record<string, string> = {
 
 export function Changes() {
   const { id } = useParams();
-  const nav = useNavigate();
+  const back = useBack('/');
   const [d, setD] = useState<Data | null>(null);
   const [done, setDone] = useState<Record<number, string>>({});
   const [lending, setLending] = useState<number | null>(null);
   const [borrower, setBorrower] = useState('');
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    api<Data>(`/photos/${id}/changes`).then(setD);
-  }, [id]);
+  const { error: loadError, reload } = useLoad(() => api<Data>(`/photos/${id}/changes`).then(setD), id);
 
   async function decide(copyId: number, body: Record<string, unknown>, label: string) {
     setError(null);
@@ -54,7 +53,7 @@ export function Changes() {
       setBorrower('');
       reloadCatalog();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(messageOf(e));
     }
   }
 
@@ -66,7 +65,7 @@ export function Changes() {
       setDone((x) => ({ ...x, [key]: 'Same book: moved here, your notes kept' }));
       reloadCatalog();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(messageOf(e));
     }
   }
   /** "No, I have two": marks the newer copy as a second copy. */
@@ -75,17 +74,18 @@ export function Changes() {
     try {
       await api(`/copies/${newer}/separate`, { method: 'POST' });
       setDone((x) => ({ ...x, [key]: 'Kept as two copies' }));
+      reloadCatalog();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(messageOf(e));
     }
   }
 
-  if (!d) return <p className="muted">Loading…</p>;
+  if (!d) return <Loading error={loadError === 'not found' ? 'This photo has been deleted.' : loadError} retry={reload} />;
   const total = d.added.length + d.moved.length + d.not_seen.length + d.unchanged;
 
   return (
     <div className="stack">
-      <button className="link" onClick={() => nav(-1)}>
+      <button className="link" onClick={back}>
         ‹ Back
       </button>
       <h1>What changed</h1>

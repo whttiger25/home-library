@@ -58,10 +58,10 @@ books.get('/books', async (c) => {
   const where: string[] = [];
   const params: unknown[] = [];
   if (q) {
-    // %, _ and \ in the search text are plain characters, not wildcards.
-    const like = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
-    where.push("(w.title LIKE ? ESCAPE '\\' OR w.authors LIKE ? ESCAPE '\\' OR w.series LIKE ? ESCAPE '\\')");
-    params.push(like, like, like);
+    // Not LIKE: D1 refuses LIKE patterns over 50 characters.
+    const has = (col: string) => `instr(lower(${col}), lower(?)) > 0`;
+    where.push(`(${has('w.title')} OR ${has('w.authors')} OR ${has("COALESCE(w.series, '')")})`);
+    params.push(q, q, q);
   }
   for (const [param, col] of [['room_id', 'r.id'], ['bookcase_id', 'b.id']] as const) {
     const v = Number(c.req.query(param));
@@ -248,7 +248,7 @@ books.post('/books', async (c) => {
 
 function csvCell(v: unknown): string {
   const s = v == null ? '' : String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 books.get('/export.csv', async (c) => {
@@ -269,7 +269,8 @@ books.get('/export.csv', async (c) => {
         .join(','),
     );
   }
-  return new Response(lines.join('\n'), {
+  // The mark in front tells Excel the file is UTF-8; without it, accents come out garbled.
+  return new Response(`\ufeff${lines.join('\n')}`, {
     headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="home-library-${giveaway ? 'give-away-' : ''}${new Date().toISOString().slice(0, 10)}.csv"` },
   });
 });

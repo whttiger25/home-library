@@ -1,11 +1,12 @@
 // Side-by-side model comparison for one scanned photo.
 import type React from 'react';
 import { useEffect, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import type { ModelScore, Row } from '../../shared/compare';
 import { MAX_COMPARED, MODELS, SPINE_PROMPTS, parseVariant, variantKey, variantLabel, type ModelId } from '../../shared/models';
 import type { Rect } from '../../shared/geometry';
 import { api } from '../api';
+import { messageOf, useBack } from '../components/Loading';
 import { PhotoHighlight, SpineCrop } from '../components/Photo';
 
 interface Result {
@@ -29,7 +30,7 @@ export function Compare() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
   const wanted = Number(params.get('run')) || null;
-  const nav = useNavigate();
+  const back = useBack('/');
   const [estimate, setEstimate] = useState<{ crops: number; perModel: Record<ModelId, number>; measured: boolean } | null>(null);
   // Default: the two Opus models with the tighter outlines, to judge the newer one.
   const [picked, setPicked] = useState<string[]>([variantKey('claude-opus-5-6', 'tight'), variantKey('claude-opus-5-5', 'tight')]);
@@ -39,6 +40,7 @@ export function Compare() {
   const [showAll, setShowAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [offline, setOffline] = useState<string | null>(null);
 
   const loadHistory = () =>
     api<{ comparisons: typeof history }>(`/photos/${id}/comparisons`).then((r) => {
@@ -48,8 +50,9 @@ export function Compare() {
     });
 
   useEffect(() => {
-    api<NonNullable<typeof estimate>>(`/photos/${id}/compare/estimate`).then(setEstimate);
-    loadHistory();
+    const failed = (e: unknown) => setError(messageOf(e));
+    api<NonNullable<typeof estimate>>(`/photos/${id}/compare/estimate`).then(setEstimate, failed);
+    loadHistory().catch(failed);
   }, [id]);
 
   useEffect(() => {
@@ -57,11 +60,19 @@ export function Compare() {
     let alive = true;
     let timer: ReturnType<typeof setTimeout>;
     const load = async () => {
-      const r = await api<Result>(`/comparisons/${current}`);
-      if (!alive) return;
-      setResult(r);
-      if (r.comparison.status === 'running') timer = setTimeout(load, 3000);
-      else loadHistory();
+      try {
+        const r = await api<Result>(`/comparisons/${current}`);
+        if (!alive) return;
+        setResult(r);
+        setOffline(null);
+        if (r.comparison.status === 'running') timer = setTimeout(load, 3000);
+        else await loadHistory();
+      } catch (e) {
+        if (!alive) return;
+        setOffline(messageOf(e));
+        // The comparison carries on without this page: keep looking for its results.
+        timer = setTimeout(load, 10_000);
+      }
     };
     load();
     return () => {
@@ -78,9 +89,9 @@ export function Compare() {
       setResult(null);
       setCurrent(r.id);
       setParams({ run: String(r.id) }, { replace: true });
-      loadHistory();
+      loadHistory().catch(() => {}); // the list catches up when the run ends
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(messageOf(e));
     } finally {
       setStarting(false);
     }
@@ -91,7 +102,7 @@ export function Compare() {
 
   return (
     <div className="stack">
-      <button className="link" onClick={() => nav(-1)}>
+      <button className="link" onClick={back}>
         ‹ Back
       </button>
       <h1>Compare models</h1>
@@ -146,6 +157,7 @@ export function Compare() {
         </select>
       )}
 
+      {offline && <p className="error small">{offline} Trying again every few seconds.</p>}
       {result && <Results r={result} showAll={showAll} setShowAll={setShowAll} />}
     </div>
   );
@@ -156,9 +168,9 @@ function Results({ r, showAll, setShowAll }: { r: Result; showAll: boolean; setS
   const running = r.comparison.status === 'running';
   const scores = Object.fromEntries(r.scores.map((s) => [s.model, s])) as Record<string, ModelScore>;
   const best = (f: (s: ModelScore) => number, low = false) => {
-    const vals = models.map((m) => f(scores[m]));
+    const vals = models.filter((m) => scores[m]).map((m) => f(scores[m]));
     const target = low ? Math.min(...vals) : Math.max(...vals);
-    return (m: string) => vals.length > 1 && f(scores[m]) === target;
+    return (m: string) => vals.length > 1 && !!scores[m] && f(scores[m]) === target;
   };
   const accuracy = (s: ModelScore) => (s.known ? s.correct / s.known : 0);
 
@@ -258,7 +270,8 @@ function Results({ r, showAll, setShowAll }: { r: Result; showAll: boolean; setS
         </p>
       </section>
 
-      <Outlines r={r} />
+      {/* A new run compares other models: start from its first one. */}
+      <Outlines key={r.comparison.id} r={r} />
 
       <section className="card stack">
         <div className="row between">

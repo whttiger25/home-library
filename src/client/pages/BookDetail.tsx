@@ -1,14 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import type { BookSummary } from '../../shared/types';
 import { AGE_BANDS, languageName, LANGUAGES, SIZE_CLASSES } from '../../shared/types';
 import { api } from '../api';
+import { changedFields, toForm, type BookForm } from '../bookForm';
+import { Loading, messageOf, useBack, useLoad } from '../components/Loading';
 import { PhotoHighlight, spineViewerImage, type CropSource } from '../components/Photo';
 import { ZoomViewer } from '../components/ZoomViewer';
 import { reloadCatalog, useCatalog } from '../catalog';
 import { checkCover } from '../cover';
 import { CoverPhotoButton } from '../components/CoverPhoto';
-import { locationText, shortDate } from './Books';
+import { findHref, locationText, shortDate } from './Books';
 import { capitalize } from '../../shared/text';
 
 interface Detail {
@@ -20,67 +22,59 @@ interface Detail {
   history: { seen_at: string; current: number; shelf: number; bookcase: string; room: string }[];
 }
 
-type Form = Record<string, string | boolean>;
-
 const str = (v: unknown) => (v == null ? '' : String(v));
-
-function toForm(d: Detail): Form {
-  const w = d.work;
-  const c = d.copy;
-  return {
-    title: str(w.title), subtitle: str(w.subtitle), authors: d.work.authors.join(', '), series: str(w.series), series_index: str(w.series_index),
-    language: str(w.language), genre: capitalize(str(w.genre)), age_band: str(w.age_band), size_class: str(w.size_class), themes: d.work.themes.map(capitalize).join(', '), isbn: str(w.isbn),
-    read_status: str(c.read_status), rating: str(c.rating), notes: str(c.notes), tags: d.copy.tags.join(', '), owner: str(c.owner),
-    loaned_to: str(c.loaned_to), loaned_at: str(c.loaned_at), condition: str(c.condition), est_value: str(c.est_value), wishlist: Boolean(c.wishlist),
-  };
-}
-
-function fromForm(f: Form) {
-  const list = (s: string | boolean) => String(s).split(',').map((x) => x.trim()).filter(Boolean);
-  const num = (s: string | boolean) => (String(s).trim() === '' ? null : Number(s));
-  const txt = (s: string | boolean) => (String(s).trim() === '' ? null : String(s).trim());
-  return {
-    title: String(f.title).trim(), subtitle: txt(f.subtitle), authors: list(f.authors), series: txt(f.series), series_index: num(f.series_index),
-    language: txt(f.language), genre: txt(f.genre), age_band: txt(f.age_band), size_class: txt(f.size_class), themes: list(f.themes), isbn: txt(f.isbn),
-    read_status: txt(f.read_status), rating: num(f.rating), notes: txt(f.notes), tags: list(f.tags), owner: txt(f.owner),
-    loaned_to: txt(f.loaned_to), loaned_at: txt(f.loaned_at), condition: txt(f.condition), est_value: num(f.est_value), wishlist: Boolean(f.wishlist),
-    status: txt(f.loaned_to) ? 'loaned' : 'on_shelf',
-  };
-}
 
 export function BookDetail() {
   const { id } = useParams();
   const nav = useNavigate();
+  const back = useBack('/books');
   const [d, setD] = useState<Detail | null>(null);
   const [blank, setBlank] = useState(false);
-  const [form, setForm] = useState<Form | null>(null);
+  const [form, setForm] = useState<BookForm | null>(null);
   const [editing, setEditing] = useState(false);
   const [zoom, setZoom] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { twoPlaces } = useCatalog();
   const inTwo = twoPlaces.some((p) => String(p.copy_id) === id || String(p.original_copy_id) === id);
 
-  const load = () =>
-    api<Detail>(`/books/${id}`).then((r) => {
-      setD(r);
-      setForm(toForm(r));
-    });
-  useEffect(() => {
-    load();
-  }, [id]);
+  const { error: loadError, reload: load } = useLoad(
+    () =>
+      api<Detail>(`/books/${id}`).then((r) => {
+        setD(r);
+        // Don't overwrite what's being typed (e.g. a cover photo added while editing).
+        if (!editing) setForm(toForm(r));
+      }),
+    id,
+  );
 
-  if (!d || !form) return <p className="muted">Loading…</p>;
+  if (!d || !form) return <Loading error={loadError === 'not found' ? 'This book isn’t in the catalog any more.' : loadError} retry={load} />;
+
+  /** One change outside the edit form: save it, then show the book as it is now. */
+  const change = async (fn: () => Promise<unknown>, after: () => void = load) => {
+    setError(null);
+    setSaving(true);
+    try {
+      await fn();
+      reloadCatalog();
+      after();
+    } catch (e) {
+      setError(messageOf(e));
+    } finally {
+      setSaving(false);
+    }
+  };
   const s = d.summary;
-  const field = (name: string, label: string, opts: { type?: string; placeholder?: string } = {}) => (
+  const field = (name: string, label: string, opts: { type?: string; placeholder?: string; step?: string } = {}) => (
     <label className="stack">
       <span className="small">{label}</span>
-      <input type={opts.type ?? 'text'} placeholder={opts.placeholder} value={String(form[name])} onChange={(e) => setForm({ ...form, [name]: e.target.value })} />
+      <input type={opts.type ?? 'text'} step={opts.step} placeholder={opts.placeholder} value={String(form[name])} onChange={(e) => setForm({ ...form, [name]: e.target.value })} />
     </label>
   );
 
   return (
     <div className="stack">
-      <button className="link" onClick={() => nav(-1)}>
+      <button className="link" onClick={back}>
         ‹ Back
       </button>
       {inTwo && (
@@ -91,7 +85,7 @@ export function BookDetail() {
       <section className="card row top">
         <div className="stack cover-column">
           {s.cover_url && !blank ? (
-            <img className="cover" src={s.cover_large ?? s.cover_url} alt="" onLoad={(e) => checkCover(e.currentTarget, s.work_id, () => setBlank(true))} />
+            <img className="cover" src={s.cover_large ?? s.cover_url} alt="" onError={() => setBlank(true)} onLoad={(e) => checkCover(e.currentTarget, s.work_id, () => setBlank(true))} />
           ) : (
             <div className="cover cover-placeholder" />
           )}
@@ -108,11 +102,13 @@ export function BookDetail() {
             {d.work.cover_from === 'photo' && (
               <button
                 className="link small"
-                onClick={async () => {
-                  await api(`/books/${s.copy_id}/cover`, { method: 'DELETE' });
-                  reloadCatalog();
-                  load();
-                }}
+                disabled={saving}
+                onClick={() =>
+                  change(async () => {
+                    await api(`/books/${s.copy_id}/cover`, { method: 'DELETE' });
+                    setBlank(false);
+                  })
+                }
               >
                 Remove photo
               </button>
@@ -149,6 +145,14 @@ export function BookDetail() {
             {locationText({ ...s, loaned_to: str(d.copy.loaned_to) || null, loaned_at: str(d.copy.loaned_at) || null, last_seen: d.history[0]?.seen_at ?? null })}
           </strong>
         </p>
+        {(s.status === 'given_away' || s.status === 'missing') && (
+          <div className="row">
+            <button disabled={saving} onClick={() => change(() => api(`/books/${id}`, { method: 'PATCH', json: { status: 'on_shelf' } }))}>
+              {s.status === 'missing' ? 'Found it' : 'It’s back'}
+            </button>
+          </div>
+        )}
+        {error && !editing && <p className="error small">{error}</p>}
         {d.photo && s.location?.bbox && (
           <>
             <PhotoHighlight photoId={d.photo.id} width={d.photo.width} height={d.photo.height} box={s.location.bbox} />
@@ -173,7 +177,7 @@ export function BookDetail() {
           <dl className="details">
             {[
               ['Read', capitalize(String(form.read_status))], ['Rating', form.rating && `${form.rating} / 5`], ['Notes', form.notes], ['Tags', form.tags],
-              ['Owner', form.owner], ['Loaned to', form.loaned_to && `${form.loaned_to}${form.loaned_at ? ` (since ${form.loaned_at})` : ''}`],
+              ['Owner', form.owner], ['Loaned to', form.loaned_to && `${form.loaned_to}${form.loaned_at ? ` (since ${shortDate(String(form.loaned_at))})` : ''}`],
               ['Condition', form.condition], ['Estimated value', form.est_value && `$${form.est_value}`], ['Wishlist', form.wishlist ? 'Yes' : ''],
               ['ISBN', form.isbn], ['Published', str(d.work.publish_year)],
             ]
@@ -191,13 +195,20 @@ export function BookDetail() {
             onSubmit={async (e) => {
               e.preventDefault();
               setError(null);
+              setSaving(true);
               try {
-                await api(`/books/${id}`, { method: 'PATCH', json: fromForm(form) });
+                const changes = changedFields(toForm(d), form);
+                if (Object.keys(changes).length) await api(`/books/${id}`, { method: 'PATCH', json: changes });
+                // The page again, as saved, before the form closes.
+                const now = await api<Detail>(`/books/${id}`);
+                setD(now);
+                setForm(toForm(now));
                 setEditing(false);
-                load();
                 reloadCatalog();
               } catch (err) {
-                setError(err instanceof Error ? err.message : String(err));
+                setError(messageOf(err));
+              } finally {
+                setSaving(false);
               }
             }}
           >
@@ -206,7 +217,7 @@ export function BookDetail() {
             {field('authors', 'Authors (comma separated)')}
             <div className="row">
               {field('series', 'Series')}
-              {field('series_index', '#', { type: 'number' })}
+              {field('series_index', '#', { type: 'number', step: 'any' })}
             </div>
             <div className="row">
               <label className="stack">
@@ -280,18 +291,21 @@ export function BookDetail() {
             </div>
             <div className="row">
               {field('condition', 'Condition')}
-              {field('est_value', 'Value ($)', { type: 'number' })}
+              {field('est_value', 'Value ($)', { type: 'number', step: 'any' })}
             </div>
             {field('isbn', 'ISBN')}
             <label className="row">
               <input type="checkbox" checked={Boolean(form.wishlist)} onChange={(e) => setForm({ ...form, wishlist: e.target.checked })} /> On wishlist
             </label>
             <div className="row">
-              <button className="primary">Save</button>
+              <button className="primary" disabled={saving}>
+                {saving ? 'Saving…' : 'Save'}
+              </button>
               <button
                 type="button"
                 onClick={() => {
                   setForm(toForm(d));
+                  setError(null);
                   setEditing(false);
                 }}
               >
@@ -306,11 +320,11 @@ export function BookDetail() {
       {(
       <button
         className="danger"
-        onClick={async () => {
+        disabled={saving}
+        onClick={() => {
           if (!confirm(`Remove “${s.title}” from the catalog?`)) return;
-          await api(`/books/${id}`, { method: 'DELETE' });
-          await reloadCatalog();
-          nav('/books');
+          // Back to Find as you left it; "replace", so Back doesn't lead to the removed book.
+          change(() => api(`/books/${id}`, { method: 'DELETE' }), () => nav(findHref(), { replace: true }));
         }}
       >
         Remove from catalog

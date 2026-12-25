@@ -13,6 +13,9 @@ export interface CatalogCandidate extends Candidate {
 
 type Read = { title: string; author?: string | null; language?: string | null };
 
+/** Words in other alphabets can be one or two characters long (Chinese titles, for example). */
+const OTHER_ALPHABET = /[^\u0000-\u024f]/;
+
 /** Above this title similarity a catalog book is the same title (allows small OCR slips). */
 const SAME_TITLE = 0.95;
 
@@ -22,7 +25,7 @@ const SAME_TITLE = 0.95;
  * scores a handful of rows.
  */
 export async function catalogCandidates(db: D1Database, read: Read, limit = 3): Promise<CatalogCandidate[]> {
-  const words = [...new Set(normalizeTitle(read.title).split(' ').filter((w) => w.length >= 3))].sort((a, b) => b.length - a.length).slice(0, 2);
+  const words = [...new Set(normalizeTitle(read.title).split(' ').filter((w) => w.length >= 3 || OTHER_ALPHABET.test(w)))].sort((a, b) => b.length - a.length).slice(0, 2);
   if (words.length === 0) return [];
   const rows = await all<{
     id: number; title: string; subtitle: string | null; authors: string; series: string | null; language: string | null;
@@ -30,8 +33,8 @@ export async function catalogCandidates(db: D1Database, read: Read, limit = 3): 
   }>(
     db,
     `SELECT id, title, subtitle, authors, series, language, isbn, cover_url, ol_key, gb_id, publish_year FROM works
-      WHERE ${words.map(() => 'norm_key LIKE ?').join(' OR ')} LIMIT 80`,
-    ...words.map((w) => `%${w}%`),
+      WHERE ${words.map(() => 'instr(norm_key, ?) > 0').join(' OR ')} LIMIT 80`,
+    ...words,
   );
   return rows
     .map((w) => {

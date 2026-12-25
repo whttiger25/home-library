@@ -5,6 +5,7 @@ import type { Layout, MovePlan, Scheme } from '../../shared/planner';
 import { AGE_BANDS, languageName } from '../../shared/types';
 import { api } from '../api';
 import { reloadCatalog } from '../catalog';
+import { Loading, messageOf, useLoad } from '../components/Loading';
 import { positionText } from '../../shared/text';
 
 export function Organize() {
@@ -53,17 +54,17 @@ function Outgrown() {
   const [data, setData] = useState<{ child: { name: string; current_age: number; reading_min: number; reading_max: number }; books: OutgrownBook[] } | null>(null);
   const [view, setView] = useState<'decide' | 'list'>('decide');
   const [busy, setBusy] = useState(false);
-  const load = () => api<NonNullable<typeof data>>('/outgrown').then(setData);
-  useEffect(() => {
-    load();
-  }, []);
-  if (!data) return <p className="muted">Loading…</p>;
+  const [error, setError] = useState<string | null>(null);
+  const { error: loadError, reload: load } = useLoad(() => api<NonNullable<typeof data>>('/outgrown').then(setData));
+  if (!data) return <Loading error={loadError} retry={load} />;
 
   const decide = async (b: OutgrownBook, decision: OutgrownBook['giveaway']) => {
+    setError(null);
     try {
       await api(`/copies/${b.copy_id}/giveaway`, { method: 'POST', json: { decision } });
-    } catch {
-      return; // not saved (e.g. view-only demo): leave the choice as it was
+    } catch (e) {
+      setError(`“${b.title}” wasn’t saved. ${messageOf(e)}`); // the choice stays as it was
+      return;
     }
     setData((cur) => cur && { ...cur, books: cur.books.map((x) => (x.copy_id === b.copy_id ? { ...x, giveaway: decision } : x)) });
   };
@@ -87,6 +88,7 @@ function Outgrown() {
           Give-away list ({give.length})
         </button>
       </div>
+      {error && <p className="error small sticky-error">{error}</p>}
 
       {view === 'decide' &&
         groups.map(([title, books]) =>
@@ -153,10 +155,16 @@ function Outgrown() {
                   onClick={async () => {
                     if (!confirm(`Mark these ${give.length} books as given away? They’ll be taken off their shelves in the catalog.`)) return;
                     setBusy(true);
-                    await api('/giveaway/done', { method: 'POST', json: { copy_ids: give.map((b) => b.copy_id) } });
-                    setBusy(false);
-                    reloadCatalog();
-                    load();
+                    setError(null);
+                    try {
+                      await api('/giveaway/done', { method: 'POST', json: { copy_ids: give.map((b) => b.copy_id) } });
+                      reloadCatalog();
+                      await load();
+                    } catch (e) {
+                      setError(messageOf(e));
+                    } finally {
+                      setBusy(false);
+                    }
                   }}
                 >
                   They’re gone
@@ -198,16 +206,14 @@ function Reorganize() {
   const [instructions, setInstructions] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const load = () =>
+  const { error: loadError, reload: load } = useLoad(() =>
     Promise.all([
       api<PlanData>('/plans/current').then(setD),
       api<{ sets: SuggestionSet[] }>('/plans/previous')
         .then((r) => setPrevious(r.sets))
         .catch(() => setPrevious([])),
-    ]);
-  useEffect(() => {
-    load();
-  }, []);
+    ]),
+  );
 
   async function run(label: string, fn: () => Promise<unknown>) {
     setBusy(label);
@@ -216,7 +222,7 @@ function Reorganize() {
       await fn();
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(messageOf(e));
     } finally {
       setBusy(null);
     }
@@ -230,7 +236,7 @@ function Reorganize() {
       }).then(() => setInstructions('')),
     );
 
-  if (!d) return <p className="muted">Loading…</p>;
+  if (!d) return <Loading error={loadError} retry={load} />;
   const plan = d.plan;
   const active = plan?.status === 'active' && plan.layout && plan.steps ? plan : null;
   const proposed = plan?.status === 'proposed' ? plan : d.proposal;
@@ -260,7 +266,7 @@ function Reorganize() {
   return (
     <>
       {!active && planningCard}
-      {error && <p className="error">{error}</p>}
+      {(error ?? loadError) && <p className="error sticky-error">{error ?? loadError}</p>}
 
       {proposed && (
         <>
@@ -399,6 +405,9 @@ function ActivePlan({ d, busy, run }: { d: PlanData; busy: string | null; run: (
   const scheme = plan.schemes[plan.chosen ?? 0];
   const [view, setView] = useState<'steps' | 'layout'>('steps');
   const [done, setDone] = useState<Set<string>>(new Set(plan.done));
+  const [notSaved, setNotSaved] = useState<string | null>(null);
+  // Re-planning makes a new list of steps, with none ticked.
+  useEffect(() => setDone(new Set(plan.done)), [plan.id, plan.done]);
   const shelfName = (id: number | 'staging') => {
     if (id === 'staging') return 'the staging pile';
     const s = d.shelves[id];
@@ -406,14 +415,22 @@ function ActivePlan({ d, busy, run }: { d: PlanData; busy: string | null; run: (
   };
   const title = (id: number) => d.books[id]?.title ?? `Book ${id}`;
   const toggle = async (id: string) => {
-    const next = new Set(done);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
+    const ticked = !done.has(id);
+    // One step at a time, so ticking several quickly doesn't undo the earlier ones.
+    const mark = (on: boolean) =>
+      setDone((cur) => {
+        const next = new Set(cur);
+        if (on) next.add(id);
+        else next.delete(id);
+        return next;
+      });
+    mark(ticked);
+    setNotSaved(null);
     try {
-      await api(`/plans/${plan.id}/steps/${id}`, { method: 'POST', json: { done: next.has(id) } });
-      setDone(next);
-    } catch {
-      /* not saved (e.g. view-only demo) */
+      await api(`/plans/${plan.id}/steps/${id}`, { method: 'POST', json: { done: ticked } });
+    } catch (e) {
+      mark(!ticked);
+      setNotSaved(`That tick wasn’t saved. ${messageOf(e)}`);
     }
   };
   const progress = moves.steps.length ? done.size / moves.steps.length : 1;
@@ -456,6 +473,7 @@ function ActivePlan({ d, busy, run }: { d: PlanData; busy: string | null; run: (
 
       {view === 'steps' && (
         <>
+          {notSaved && <p className="error small sticky-error">{notSaved}</p>}
           {moves.steps.length === 0 && <div className="card">Everything is already where this plan wants it. 🎉</div>}
           {moves.phases.map((ph) => (
             <section key={ph.phase} className="card stack">

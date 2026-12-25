@@ -45,7 +45,8 @@ app.post('/login', async (c) => {
   const [fails] = await all<{ n: number }>(c.env.DB, 'SELECT COUNT(*) AS n FROM login_attempts WHERE ip = ? AND at > ?', ip, since);
   if ((fails?.n ?? 0) >= LOGIN_MAX_FAILS) return c.json({ error: 'Too many attempts. Try again in 15 minutes.' }, 429);
 
-  const body = (await c.req.json().catch(() => ({}))) as { password?: string };
+  const sent = (await c.req.json().catch(() => null)) as { password?: unknown } | null;
+  const body = { password: typeof sent?.password === 'string' ? sent.password : '' };
   // The household password gives full access; the optional view-only password, read-only access.
   let role: Role | null = null;
   if (body.password && (await passwordMatches(secret, body.password, password))) role = 'full';
@@ -107,13 +108,13 @@ app.get('/me', async (c) => {
   });
 });
 
-/** Back up the catalog now (same as the weekly job), rather than waiting for Sunday. */
 /** "Reset spending": the monthly cap counts from $0 again from now (spending so far stays on record). */
 app.post('/budget/reset', async (c) => {
   await resetBudget(c.env);
   return c.json({ budget: await getBudget(c.env) });
 });
 
+/** Back up the catalog now (same as the weekly job), rather than waiting for Sunday. */
 app.post('/backup', async (c) => {
   // Each table is saved by its own background job; the app watches for the new backup time.
   const stamp = await startBackup(c.env);
@@ -147,13 +148,13 @@ app.post('/covers/:workId/blank', async (c) => c.json({ ok: await markBlank(c.en
 /** How many covers are kept in our own storage, for Settings. */
 app.get('/covers/status', async (c) => c.json(await coverStatus(c.env.DB)));
 
-/** Copy any covers not copied yet (and retry unreachable ones) now, rather than waiting for the weekly job. */
 /** Search the book databases again for every book still without a cover. */
 app.post('/covers/search', async (c) => {
   await researchMissingCovers(c.env);
   return c.json(await coverStatus(c.env.DB));
 });
 
+/** Copy any covers not copied yet (and retry unreachable ones) now, rather than waiting for the weekly job. */
 app.post('/covers/copy', async (c) => {
   await run(c.env.DB, "UPDATE works SET cover_key = NULL WHERE cover_key = 'retry'");
   await kickCovers(c.env);
@@ -179,22 +180,25 @@ app.get('/usage', async (c) => {
 
 app.put('/settings', async (c) => {
   const body = (await c.req.json()) as { monthly_alert_usd?: number; monthly_cap_usd?: number; models?: Record<string, string>; spine_prompt?: string };
+  // Everything is checked before anything is saved, so a refused request changes nothing.
+  const save: [string, string][] = [];
   if (body.spine_prompt !== undefined) {
     if (!isSpinePromptId(body.spine_prompt)) return c.json({ error: `Unknown spine instructions: ${body.spine_prompt}` }, 400);
-    await setSetting(c.env.DB, SPINE_PROMPT_SETTING, body.spine_prompt);
+    save.push([SPINE_PROMPT_SETTING, body.spine_prompt]);
   }
   for (const [task, model] of Object.entries(body.models ?? {})) {
     const t = TASKS.find((x) => x.id === task);
     if (!t || !isModelId(model)) return c.json({ error: `Unknown task or model: ${task} = ${model}` }, 400);
-    await setSetting(c.env.DB, settingKeyForTask(t.id), model);
+    save.push([settingKeyForTask(t.id), model]);
   }
   for (const k of ['monthly_alert_usd', 'monthly_cap_usd'] as const) {
     const v = body[k];
     if (v !== undefined) {
-      if (typeof v !== 'number' || v < 0 || v > 500) return c.json({ error: `${k} must be between 0 and 500` }, 400);
-      await setSetting(c.env.DB, k, String(v));
+      if (typeof v !== 'number' || v < 0 || v > 500) return c.json({ error: 'Enter an amount between $0 and $500.' }, 400);
+      save.push([k, String(v)]);
     }
   }
+  for (const [k, v] of save) await setSetting(c.env.DB, k, v);
   return c.json({ ok: true });
 });
 

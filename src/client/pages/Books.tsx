@@ -9,11 +9,12 @@ import { CoverPhotoButton } from '../components/CoverPhoto';
 import type { BookSummary, CatalogBook } from '../../shared/types';
 import { AGE_BANDS, languageName } from '../../shared/types';
 import { api } from '../api';
-import { useCatalog } from '../catalog';
+import { reloadCatalog, useCatalog } from '../catalog';
 import { FilterChips, FilterPanel } from '../components/FilterPanel';
+import { Loading } from '../components/Loading';
 import { SearchBox } from '../components/SearchBox';
 import type { FilterKey } from '../filters';
-import { activeCount, applyFilters, choiceCounts, FILTER_KEYS, filterChoices, isMissing, newSeed, parseFilters, shuffled } from '../filters';
+import { activeCount, applyFilters, choiceCounts, FILTER_KEYS, filterChoices, isMissing, newSeed, parseDate, parseFilters, shuffled } from '../filters';
 
 export { isMissing };
 
@@ -39,8 +40,6 @@ export function findHref(): string {
   }
   return s ? `/books?${s}` : '/books';
 }
-
-const parseDate = (s: string | null) => (s ? new Date(s.length <= 10 ? s : s.replace(' ', 'T') + 'Z') : null);
 
 export function shortDate(s: string | null): string {
   const d = parseDate(s);
@@ -71,7 +70,7 @@ function sortBooks(books: CatalogBook[], sort: string, seed = 1): CatalogBook[] 
 }
 
 export function Books() {
-  const { books, loaded, review } = useCatalog();
+  const { books, loaded, review, error } = useCatalog();
   const [params, setParams] = useSearchParams();
   const tab = (params.get('tab') as Tab) || 'search';
   const search = params.toString();
@@ -110,7 +109,7 @@ export function Books() {
           </button>
         ))}
       </div>
-      {!loaded && <p className="muted">Loading your catalog…</p>}
+      {!loaded && <Loading what="Loading your catalog…" error={error} retry={reloadCatalog} />}
       {loaded && tab === 'search' && <SearchTab books={books} review={review} params={params} setParam={setParam} setLists={setLists} />}
       {loaded && tab === 'series' && <SeriesTab books={books} />}
       {loaded && tab === 'authors' && <AuthorsTab books={books} onPick={(a) => setParams(new URLSearchParams({ author: a }), { replace: true })} />}
@@ -267,7 +266,8 @@ export function CoverGrid({ books }: { books: CatalogBook[] }) {
         <li key={b.copy_id}>
           <Link to={`/books/${b.copy_id}`} title={[b.title, b.authors.join(', ')].filter(Boolean).join(' — ')}>
             <span className="cover-frame">
-              <CoverTile book={b} />
+              {/* Keyed by its cover, so a new one is tried even after the old one failed. */}
+              <CoverTile key={b.cover_url} book={b} />
             </span>
             <span className="cover-title">{b.title}</span>
           </Link>
@@ -315,7 +315,7 @@ export function BookList({ books, extra, action }: { books: CatalogBook[]; extra
       {books.map((b) => (
         <li key={b.copy_id} className={action ? 'with-action' : undefined}>
           <Link to={`/books/${b.copy_id}`} className="row">
-            <Thumb src={b.cover_url} workId={b.work_id} />
+            <Thumb key={b.cover_url} src={b.cover_url} workId={b.work_id} />
             <div className="grow">
               <strong>{b.title}</strong>
               <div className="muted small">

@@ -156,7 +156,11 @@ export function catalogLine(b: CatalogBook): string {
     b.tags.length ? `tags ${b.tags.join('/')}` : '',
     b.read_status ? `${b.read_status}` : '',
     b.spine_color ? `${b.spine_color} spine` : '',
-    b.status === 'loaned' ? `loaned to ${b.loaned_to ?? 'someone'}` : b.location ? `${b.location.room} > ${b.location.bookcase} > shelf ${b.location.shelf}` : 'not on a shelf',
+    // Not owned, or not here: said first, so an old location or no location isn't mistaken for owning it.
+    b.status === 'given_away' ? 'given away, no longer owned'
+    : b.wishlist || b.status === 'wishlist' ? 'on the wishlist, not owned'
+    : b.status === 'missing' ? 'missing'
+    : b.status === 'loaned' ? `loaned to ${b.loaned_to ?? 'someone'}` : b.location ? `${b.location.room} > ${b.location.bookcase} > shelf ${b.location.shelf}` : 'not on a shelf',
   ];
   return parts.filter(Boolean).join(' | ');
 }
@@ -199,27 +203,28 @@ find.get('/photos/:id/changes', async (c) => {
 
   const LOC = `s.idx AS shelf, b.name AS bookcase, r.name AS room`;
   const JOINS = `JOIN shelves s ON s.id = p.shelf_id JOIN bookcases b ON b.id = s.bookcase_id JOIN rooms r ON r.id = b.room_id`;
-  const seen = await all<{ placement_id: number; copy_id: number; work_id: number; separate_copy: number; title: string; position: number | null; shelf_id: number } & Loc>(
+  const seen = await all<{ placement_id: number; current: number; copy_id: number; work_id: number; separate_copy: number; title: string; position: number | null; shelf_id: number } & Loc>(
     db,
-    `SELECT p.id AS placement_id, p.copy_id, c.work_id, c.separate_copy, w.title, p.position, p.shelf_id, ${LOC}
+    `SELECT p.id AS placement_id, p.current, p.copy_id, c.work_id, c.separate_copy, w.title, p.position, p.shelf_id, ${LOC}
        FROM placements p ${JOINS} JOIN copies c ON c.id = p.copy_id JOIN works w ON w.id = c.work_id
       WHERE p.photo_id = ? AND p.crop_id IS NOT NULL AND p.copy_id IS NOT NULL
       ORDER BY s.idx, p.position`,
     id,
   );
-  // The previous sighting of each copy before this photo.
+  // The previous sighting of each copy before this photo's (never a later one: this may be an old photo).
   const prev = seen.length
-    ? await all<{ copy_id: number; shelf_id: number; position: number | null; seen_at: string } & Loc>(
+    ? await all<{ placement_id: number; copy_id: number; shelf_id: number; position: number | null; seen_at: string } & Loc>(
         db,
-        `SELECT p.copy_id, p.shelf_id, p.position, p.seen_at, ${LOC} FROM placements p ${JOINS}
+        `SELECT p.id AS placement_id, p.copy_id, p.shelf_id, p.position, p.seen_at, ${LOC} FROM placements p ${JOINS}
           WHERE ${inIds('p.copy_id')} AND (p.photo_id IS NULL OR p.photo_id != ?)
-          ORDER BY p.seen_at DESC`,
+          ORDER BY p.id DESC`,
         jsonIds(seen.map((s) => s.copy_id)),
         id,
       )
     : [];
+  const seenAs = new Map(seen.map((s) => [s.copy_id, s.placement_id]));
   const prevByCopy = new Map<number, (typeof prev)[number]>();
-  for (const p of prev) if (!prevByCopy.has(p.copy_id)) prevByCopy.set(p.copy_id, p);
+  for (const p of prev) if (!prevByCopy.has(p.copy_id) && p.placement_id < seenAs.get(p.copy_id)!) prevByCopy.set(p.copy_id, p);
 
   const added: unknown[] = [];
   const moved: unknown[] = [];
@@ -236,7 +241,7 @@ find.get('/photos/:id/changes', async (c) => {
   // (still there, if that shelf hasn't been rescanned yet). Same book moved, or really two copies?
   const possibleMoves: unknown[] = [];
   for (const s of seen) {
-    if (prevByCopy.has(s.copy_id) || s.separate_copy) continue; // only books this photo added
+    if (prevByCopy.has(s.copy_id) || s.separate_copy || !s.current) continue; // only books this photo added, still there
     const other = await first<{ copy_id: number; current: number; shelf_id: number } & Loc>(
       db,
       `SELECT c.id AS copy_id, p.current, p.shelf_id, p.position, ${LOC}
@@ -376,8 +381,10 @@ find.post('/copies/:id/not-seen', async (c) => {
   if (body.action === 'still_here') {
     const p = await first<{ shelf_id: number }>(db, 'SELECT shelf_id FROM placements WHERE id = ? AND copy_id = ?', body.placement_id, id);
     if (!p) return c.json({ error: 'not found' }, 404);
+    if (await first(db, 'SELECT id FROM placements WHERE copy_id = ? AND current = 1 AND id != ?', id, body.placement_id))
+      return c.json({ error: 'This book has been seen on another shelf since.' }, 409);
     await run(db, "UPDATE placements SET current = 1, retired_by_photo = NULL WHERE id = ?", body.placement_id);
-    await run(db, "UPDATE copies SET status = 'on_shelf', updated_at = datetime('now') WHERE id = ?", id);
+    await run(db, "UPDATE copies SET status = 'on_shelf', loaned_to = NULL, loaned_at = NULL, updated_at = datetime('now') WHERE id = ?", id);
     await recomputePositions(db, [p.shelf_id]);
   } else if (body.action === 'loaned') {
     await run(db, "UPDATE copies SET status = 'loaned', loaned_to = ?, loaned_at = date('now'), updated_at = datetime('now') WHERE id = ?", body.loaned_to, id);

@@ -3,6 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { MODELS, SPINE_PROMPTS, TASKS, variantLabel, type ModelId, type SpinePromptId, type TaskId } from '../../shared/models';
 import type { Me } from '../App';
 import { api } from '../api';
+import { clearCatalog } from '../catalog';
+import { parseMoney } from '../format';
+import { Loading, messageOf, useLoad } from '../components/Loading';
 
 interface Usage {
   budget: { spent: number; alert: number; cap: number; calls: number; month_spent: number; reset_at: string | null };
@@ -28,16 +31,16 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
   const [alert, setAlert] = useState('');
   const [cap, setCap] = useState('');
   const [saved, setSaved] = useState(false);
+  const [spendError, setSpendError] = useState<string | null>(null);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
 
-  const load = () =>
+  const { error: loadError, reload: load } = useLoad(() =>
     api<Usage>('/usage').then((r) => {
       setU(r);
       setAlert(String(r.budget.alert));
       setCap(String(r.budget.cap));
-    });
-  useEffect(() => {
-    load();
-  }, []);
+    }),
+  );
 
   return (
     <div className="stack">
@@ -47,6 +50,7 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
 
       <section className="card stack">
         <h2>AI spending this month</h2>
+        {(!u || loadError) && <Loading error={loadError} retry={load} />}
         {u && (
           <>
             <div className="meter">
@@ -72,10 +76,13 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
                   )
                     return;
                   setResetting(true);
+                  setSpendError(null);
                   try {
                     await api('/budget/reset', { method: 'POST' });
                     load();
                     onChange();
+                  } catch (e) {
+                    setSpendError(messageOf(e));
                   } finally {
                     setResetting(false);
                   }
@@ -104,11 +111,18 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
           className="row wrap"
           onSubmit={async (e) => {
             e.preventDefault();
-            await api('/settings', { method: 'PUT', json: { monthly_alert_usd: Number(alert), monthly_cap_usd: Number(cap) } });
-            setSaved(true);
-            setTimeout(() => setSaved(false), 2000);
-            load();
-            onChange();
+            setSpendError(null);
+            const amounts = { monthly_alert_usd: parseMoney(alert), monthly_cap_usd: parseMoney(cap) };
+            if (amounts.monthly_alert_usd === null || amounts.monthly_cap_usd === null) return setSpendError('Enter both amounts as numbers, e.g. 7.50.');
+            try {
+              await api('/settings', { method: 'PUT', json: amounts });
+              setSaved(true);
+              setTimeout(() => setSaved(false), 2000);
+              load();
+              onChange();
+            } catch (err) {
+              setSpendError(messageOf(err));
+            }
           }}
         >
           <label className="stack">
@@ -121,6 +135,7 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
           </label>
           <button>{saved ? 'Saved' : 'Save'}</button>
         </form>
+        {spendError && <p className="error small">{spendError}</p>}
         <p className="muted small">
           At the cap, AI work (reading spines, Ask, plans) stops until next month, until you reset spending, or until you raise the cap. A scan
           already under way finishes the sections it has started; the rest wait, and Scan › Read the rest picks them up. Browsing and search
@@ -147,12 +162,19 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
         <BackupStatus me={me} onChange={onChange} />
         <button
           onClick={async () => {
-            await api('/logout', { method: 'POST' });
-            onChange();
+            setSignOutError(null);
+            try {
+              await api('/logout', { method: 'POST' });
+              clearCatalog(); // don't leave the book list on a phone that's signed out
+              onChange();
+            } catch (e) {
+              setSignOutError(`Still signed in. ${messageOf(e)}`);
+            }
           }}
         >
           Sign out
         </button>
+        {signOutError && <p className="error small">{signOutError}</p>}
       </section>
     </div>
   );
@@ -223,7 +245,7 @@ function ModelSettings({ me, onChange }: { me: Me; onChange: () => void }) {
               setState('saved');
               onChange();
             } catch (e) {
-              setState(e instanceof Error ? e.message : String(e));
+              setState(messageOf(e));
             }
           }}
         >
@@ -258,10 +280,9 @@ interface Child {
 function ChildProfile() {
   const [c, setC] = useState<Child | null>(null);
   const [saved, setSaved] = useState(false);
-  useEffect(() => {
-    api<Child>('/child').then(setC);
-  }, []);
-  if (!c) return null;
+  const [error, setError] = useState<string | null>(null);
+  const { error: loadError, reload } = useLoad(() => api<Child>('/child').then(setC));
+  if (!c) return loadError ? <Loading error={`Reader: ${loadError}`} retry={reload} /> : null;
   const num = (v: string) => Math.max(0, Math.min(18, Number(v.replace(/[^0-9]/g, '')) || 0));
   return (
     <section className="card stack">
@@ -271,9 +292,15 @@ function ChildProfile() {
         className="stack"
         onSubmit={async (e) => {
           e.preventDefault();
-          await api('/child', { method: 'PUT', json: { name: c.name, age: c.age, birth_month: c.birth_month || null, reading_min: c.reading_min, reading_max: c.reading_max } });
-          setSaved(true);
-          setTimeout(() => setSaved(false), 2000);
+          setError(null);
+          if (c.reading_min > c.reading_max) return setError('The reading level goes from the younger age to the older one.');
+          try {
+            await api('/child', { method: 'PUT', json: { name: c.name, age: c.age, birth_month: c.birth_month || null, reading_min: c.reading_min, reading_max: c.reading_max } });
+            setSaved(true);
+            setTimeout(() => setSaved(false), 2000);
+          } catch (err) {
+            setError(messageOf(err));
+          }
         }}
       >
         <div className="row wrap">
@@ -302,6 +329,7 @@ function ChildProfile() {
         </div>
         <p className="muted small">With a birth month, her age (and what counts as outgrown) moves up automatically each year.</p>
         <button>{saved ? 'Saved' : 'Save'}</button>
+        {error && <p className="error small">{error}</p>}
       </form>
     </section>
   );
@@ -327,26 +355,27 @@ function CoverCopies() {
   const [c, setC] = useState<CoverCounts | null>(null);
   const [busy, setBusy] = useState(false);
   const [started, setStarted] = useState(false);
-  const load = () => api<CoverCounts>('/covers/status').then(setC);
-  useEffect(() => {
-    load();
-  }, []);
+  const [error, setError] = useState<string | null>(null);
+  const { error: loadError, reload: load } = useLoad(() => api<CoverCounts>('/covers/status').then(setC));
   const n = (k: keyof CoverCounts) => c?.[k] ?? 0;
   // While copying or searching, refresh the counts every few seconds.
   const active = n('waiting') > 0 || n('searching') > 0 || (started && n('unsearched') > 0);
   useEffect(() => {
     if (!active) return;
-    const t = setTimeout(load, 4000);
+    const t = setTimeout(load, loadError ? 15_000 : 4000); // slower while the server can't be reached
     return () => clearTimeout(t);
-  }, [c, active]);
-  if (!c) return null;
+  }, [c, active, loadError]);
+  if (!c) return loadError ? <Loading error={`Book covers: ${loadError}`} retry={load} /> : null;
   const pending = n('waiting') + n('retry');
   const without = n('no_cover') + n('missing');
   const post = async (path: string) => {
     setBusy(true);
+    setError(null);
     try {
       setC(await api<CoverCounts>(path, { method: 'POST' }));
       setStarted(true);
+    } catch (e) {
+      setError(messageOf(e));
     } finally {
       setBusy(false);
     }
@@ -386,6 +415,7 @@ function CoverCopies() {
           {busy ? 'Starting…' : `Copy ${pending} cover${pending === 1 ? '' : 's'} now`}
         </button>
       )}
+      {error && <p className="error small">{error}</p>}
     </section>
   );
 }
@@ -424,7 +454,7 @@ function BackupStatus({ me, onChange }: { me: Me; onChange: () => void }) {
             }
             onChange();
           } catch (e) {
-            setError(e instanceof Error ? e.message : String(e));
+            setError(messageOf(e));
           } finally {
             setBusy(false);
           }
@@ -441,10 +471,8 @@ function BackupStatus({ me, onChange }: { me: Me; onChange: () => void }) {
 function PastComparisons() {
   const nav = useNavigate();
   const [runs, setRuns] = useState<PastRun[] | null>(null);
-  useEffect(() => {
-    api<{ comparisons: PastRun[] }>('/comparisons').then((r) => setRuns(r.comparisons));
-  }, []);
-  if (!runs) return null;
+  const { error, reload } = useLoad(() => api<{ comparisons: PastRun[] }>('/comparisons').then((r) => setRuns(r.comparisons)));
+  if (!runs) return error ? <Loading error={`Model comparisons: ${error}`} retry={reload} /> : null;
   const label = (r: PastRun) => {
     const when = new Date(r.created_at.replace(' ', 'T') + 'Z').toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
     const where = `${r.room} › ${r.bookcase}${r.scope === 'all' ? '' : ` › shelf ${r.scope.join(', ')}`}${r.part !== 'whole' ? ` (${r.part} part)` : ''}`;

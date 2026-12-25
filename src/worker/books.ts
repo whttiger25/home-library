@@ -59,7 +59,9 @@ async function sameTitleIgnoringMissingAuthor(db: D1Database, c: Candidate): Pro
   if (c.ol_key || c.gb_id) return null; // database records carry their own identity
   const title = normalizeTitle(c.title);
   if (!title) return null;
-  const same = await all<{ id: number; norm_key: string }>(db, 'SELECT id, norm_key FROM works WHERE norm_key LIKE ?', `${title}|%`);
+  // Keys starting with "title|" ("}" is the character after "|"). Not LIKE: D1 refuses LIKE patterns
+  // over 50 characters, so adding a book with a long title used to fail.
+  const same = await all<{ id: number; norm_key: string }>(db, 'SELECT id, norm_key FROM works WHERE norm_key >= ? AND norm_key < ?', `${title}|`, `${title}}`);
   if (same.length !== 1) return null;
   const noAuthorHere = (c.authors ?? []).every((a) => !a.trim());
   const noAuthorThere = same[0].norm_key.endsWith('|');

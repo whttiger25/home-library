@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { useCatalog } from '../catalog';
+import { Loading, messageOf, useLoad } from '../components/Loading';
 
 export interface LibraryData {
   rooms: {
@@ -14,22 +15,19 @@ export interface LibraryData {
 
 export function useLibrary() {
   const [data, setData] = useState<LibraryData | null>(null);
-  const reload = () => api<LibraryData>('/library').then(setData);
-  useEffect(() => {
-    reload();
-  }, []);
-  return { data, reload };
+  const { error, reload } = useLoad(() => api<LibraryData>('/library').then(setData));
+  return { data, error, reload };
 }
 
 export function Library() {
-  const { data, reload } = useLibrary();
+  const { data, error: loadError, reload } = useLibrary();
   const { twoPlaces } = useCatalog();
   const [newRoom, setNewRoom] = useState('');
   const [adding, setAdding] = useState<number | null>(null);
   const [newCase, setNewCase] = useState({ name: '', shelves: '' });
   const [error, setError] = useState<string | null>(null);
 
-  if (!data) return <p className="muted">Loading…</p>;
+  if (!data) return <Loading error={loadError} retry={reload} />;
   const total = data.rooms.reduce((n, r) => n + r.bookcases.reduce((m, b) => m + b.books, 0), 0);
 
   return (
@@ -93,7 +91,7 @@ export function Library() {
                   setAdding(null);
                   reload();
                 } catch (err) {
-                  setError(err instanceof Error ? err.message : String(err));
+                  setError(messageOf(err));
                 }
               }}
             >
@@ -125,7 +123,7 @@ export function Library() {
             setNewRoom('');
             reload();
           } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
+            setError(messageOf(err));
           }
         }}
       >
@@ -133,7 +131,7 @@ export function Library() {
         <button disabled={!newRoom.trim()}>Add room</button>
       </form>
       )}
-      {error && <p className="error">{error}</p>}
+      {(error ?? loadError) && <p className="error">{error ?? loadError}</p>}
     </div>
   );
 }

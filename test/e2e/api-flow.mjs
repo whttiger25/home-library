@@ -166,6 +166,7 @@ check((await call('/usage')).byPurpose.some((r) => r.purpose === 'compare'), 'co
   const before = (await call('/me')).budget;
   const { budget } = await call('/budget/reset', { method: 'POST' });
   check(before.spent > 0 && budget.spent === 0 && budget.month_spent >= before.spent && budget.reset_at, `Reset spending: cap count $${before.spent.toFixed(3)} -> $0, month total kept ($${budget.month_spent.toFixed(3)})`);
+  await sleep(1100); // calls in the same second as a reset count as before it, and the stand-in answers that fast
 }
 
 console.log('tighter outlines');

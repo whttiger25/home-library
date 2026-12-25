@@ -39,6 +39,8 @@ export function ZoomViewer({ image, onClose }: { image: ViewerImage; onClose: ()
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const gesture = useRef<{ view: View; mid: { x: number; y: number }; dist: number } | null>(null);
   const lastTap = useRef(0);
+  // Where the finger went down, or null once this touch is a drag or a pinch rather than a tap.
+  const tapAt = useRef<{ x: number; y: number } | null>(null);
 
   // Fit the highlighted box (or the whole image) to the screen.
   const fit = (deg: number) => {
@@ -97,11 +99,14 @@ export function ZoomViewer({ image, onClose }: { image: ViewerImage; onClose: ()
         onPointerDown={(e) => {
           stage.current!.setPointerCapture(e.pointerId);
           pointers.current.set(e.pointerId, local(e));
+          tapAt.current = pointers.current.size === 1 ? local(e) : null;
           begin();
         }}
         onPointerMove={(e) => {
           if (!pointers.current.has(e.pointerId)) return;
-          pointers.current.set(e.pointerId, local(e));
+          const at = local(e);
+          pointers.current.set(e.pointerId, at);
+          if (tapAt.current && Math.hypot(at.x - tapAt.current.x, at.y - tapAt.current.y) > 10) tapAt.current = null;
           const g = gesture.current;
           if (!g) return;
           const pts = [...pointers.current.values()];
@@ -125,6 +130,10 @@ export function ZoomViewer({ image, onClose }: { image: ViewerImage; onClose: ()
             return;
           }
           gesture.current = null;
+          if (!tapAt.current) {
+            lastTap.current = 0; // two quick drags are not a double-tap
+            return;
+          }
           const now = Date.now();
           if (now - lastTap.current < 300) {
             zoomAt(p, 2.5);
@@ -133,7 +142,9 @@ export function ZoomViewer({ image, onClose }: { image: ViewerImage; onClose: ()
         }}
         onPointerCancel={(e) => {
           pointers.current.delete(e.pointerId);
-          gesture.current = null;
+          tapAt.current = null;
+          if (pointers.current.size > 0) begin();
+          else gesture.current = null;
         }}
         onWheel={(e) => zoomAt(local(e as unknown as React.PointerEvent), e.deltaY < 0 ? 1.15 : 1 / 1.15)}
       >

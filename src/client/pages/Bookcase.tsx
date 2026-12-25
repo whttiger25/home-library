@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import type { Rect } from '../../shared/geometry';
 import { api } from '../api';
 import { reloadCatalog } from '../catalog';
+import { Loading, messageOf, useLoad } from '../components/Loading';
 import { forgetPhoto } from '../scanQueue';
 import { ShelfPhoto, type Mark } from '../components/ShelfPhoto';
 import { positionText } from '../../shared/text';
@@ -38,10 +39,7 @@ export function Bookcase() {
   const [focus, setFocus] = useState(0);
   const [dedupe, setDedupe] = useState<string | null>(null);
   const [facts, setFacts] = useState<Map<number, Fact>>(new Map());
-  const loadFacts = () => api<{ shelves: Fact[] }>('/shelves').then((r) => setFacts(new Map(r.shelves.map((f) => [f.id, f]))));
-  useEffect(() => {
-    loadFacts();
-  }, [id]);
+  const { reload: loadFacts } = useLoad(() => api<{ shelves: Fact[] }>('/shelves').then((r) => setFacts(new Map(r.shelves.map((f) => [f.id, f])))), id);
   useEffect(() => {
     if (!focus) return;
     document.querySelector('.photo-block.has-selection')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -50,16 +48,18 @@ export function Bookcase() {
   const [form, setForm] = useState({ name: '', shelf_count: '', notes: '', rules: '' });
   const [error, setError] = useState<string | null>(null);
 
-  const load = () =>
-    api<Data>(`/bookcases/${id}`).then((r) => {
-      setD(r);
-      setForm({ name: r.bookcase.name, shelf_count: String(r.bookcase.shelf_count), notes: r.bookcase.notes ?? '', rules: r.bookcase.rules ?? '' });
-    });
-  useEffect(() => {
-    load();
-  }, [id]);
+  const [deleting, setDeleting] = useState<number | null>(null);
+  const { error: loadError, reload: load } = useLoad(() => api<Data>(`/bookcases/${id}`).then(setD), id);
 
-  if (!d) return <p className="muted">Loading…</p>;
+  if (!d) return <Loading error={loadError === 'not found' ? 'This bookcase has been deleted.' : loadError} retry={load} />;
+
+  /** The form always opens with what's saved now, not with edits cancelled earlier. */
+  const edit = () => {
+    const b = d.bookcase;
+    setForm({ name: b.name, shelf_count: String(b.shelf_count), notes: b.notes ?? '', rules: b.rules ?? '' });
+    setError(null);
+    setEditing(true);
+  };
 
   const items = d.shelves.flatMap((s) => s.items);
   const sel = items.find((i) => i.placement_id === selected);
@@ -89,7 +89,7 @@ export function Bookcase() {
         <h1>
           {d.bookcase.room} › {d.bookcase.name}
         </h1>
-        {!editing && <button onClick={() => setEditing(true)}>Edit</button>}
+        {!editing && <button onClick={edit}>Edit</button>}
       </header>
 
       {editing && (
@@ -101,12 +101,13 @@ export function Bookcase() {
             try {
               await api(`/bookcases/${id}`, {
                 method: 'PATCH',
-                json: { name: form.name, shelf_count: Number(form.shelf_count) || 0, notes: form.notes || null, rules: form.rules || null },
+                json: { name: form.name, shelf_count: form.shelf_count ? Number(form.shelf_count) : undefined, notes: form.notes || null, rules: form.rules || null },
               });
               setEditing(false);
               load();
+              reloadCatalog(); // books show their bookcase's name
             } catch (err) {
-              setError(err instanceof Error ? err.message : String(err));
+              setError(messageOf(err));
             }
           }}
         >
@@ -116,14 +117,14 @@ export function Bookcase() {
           </label>
           <label className="stack">
             <span className="small">Number of shelves</span>
-            <input inputMode="numeric" value={form.shelf_count} onChange={(e) => setForm({ ...form, shelf_count: e.target.value })} />
+            <input inputMode="numeric" value={form.shelf_count} onChange={(e) => setForm({ ...form, shelf_count: e.target.value.replace(/[^0-9]/g, '') })} />
           </label>
           <label className="stack">
             <span className="small">Notes (e.g. “bottom shelf is tall”)</span>
             <textarea rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
           </label>
           <label className="stack">
-            <span className="small">Rules for reorganizing (used in Phase 3)</span>
+            <span className="small">Rules for reorganizing (Organize follows these)</span>
             <textarea rows={2} placeholder="e.g. Hannah’s books stay here; bottom two shelves are for books she can reach" value={form.rules} onChange={(e) => setForm({ ...form, rules: e.target.value })} />
           </label>
           <div className="row">
@@ -138,9 +139,10 @@ export function Bookcase() {
                 if (!confirm('Delete this bookcase?')) return;
                 try {
                   await api(`/bookcases/${id}`, { method: 'DELETE' });
-                  nav('/');
+                  reloadCatalog();
+                  nav('/', { replace: true });
                 } catch (err) {
-                  setError(err instanceof Error ? err.message : String(err));
+                  setError(messageOf(err));
                 }
               }}
             >
@@ -204,7 +206,7 @@ export function Bookcase() {
                 load();
                 reloadCatalog();
               } catch (e) {
-                setDedupe(e instanceof Error ? e.message : String(e));
+                setDedupe(messageOf(e));
               }
             }}
           >
@@ -258,6 +260,7 @@ export function Bookcase() {
       {d.photos.length > 0 && (
         <section className="card stack">
           <h2>Photos</h2>
+          {error && !editing && <p className="error small">{error}</p>}
           {d.photos.map((p) => (
             <div key={p.id} className="photo-row small">
               <span>
@@ -277,15 +280,24 @@ export function Bookcase() {
               )}
               <button
                 className="danger small"
+                disabled={deleting !== null}
                 onClick={async () => {
                   if (!confirm('Delete this photo and the books it added?')) return;
-                  await api(`/photos/${p.id}`, { method: 'DELETE' });
-                  forgetPhoto(p.id);
-                  reloadCatalog();
-                  load();
+                  setDeleting(p.id);
+                  setError(null);
+                  try {
+                    await api(`/photos/${p.id}`, { method: 'DELETE' });
+                    forgetPhoto(p.id);
+                    reloadCatalog();
+                    await load();
+                  } catch (err) {
+                    setError(messageOf(err));
+                  } finally {
+                    setDeleting(null);
+                  }
                 }}
               >
-                Delete
+                {deleting === p.id ? 'Deleting…' : 'Delete'}
               </button>
               </div>}
             </div>
@@ -343,9 +355,19 @@ interface Fact {
 /** "Holds about N books" (estimated from the photo, or your own number) and a tall-shelf switch. */
 function ShelfFacts({ shelfId, facts, onSaved }: { shelfId: number; facts?: Fact; onSaved: () => void }) {
   const [value, setValue] = useState('');
+  const [error, setError] = useState<string | null>(null);
   useEffect(() => setValue(facts ? String(facts.capacity) : ''), [facts?.capacity]);
   if (!facts) return null;
-  const save = (body: Record<string, unknown>) => api(`/shelves/${shelfId}`, { method: 'PATCH', json: body }).then(onSaved);
+  const save = async (body: Record<string, unknown>) => {
+    setError(null);
+    try {
+      await api(`/shelves/${shelfId}`, { method: 'PATCH', json: body });
+      onSaved();
+    } catch (e) {
+      setError(messageOf(e));
+      setValue(String(facts.capacity)); // show what's saved, not what wasn't
+    }
+  };
   return (
     <div className="row wrap small shelf-facts">
       <label className="row">
@@ -355,7 +377,10 @@ function ShelfFacts({ shelfId, facts, onSaved }: { shelfId: number; facts?: Fact
           inputMode="numeric"
           value={value}
           onChange={(e) => setValue(e.target.value.replace(/[^0-9]/g, ''))}
-          onBlur={() => value && Number(value) !== facts.capacity && save({ capacity_est: Number(value) })}
+          onBlur={() => {
+            if (!value) setValue(String(facts.capacity));
+            else if (Number(value) !== facts.capacity) save({ capacity_est: Number(value) });
+          }}
         />
         books
       </label>
@@ -370,6 +395,7 @@ function ShelfFacts({ shelfId, facts, onSaved }: { shelfId: number; facts?: Fact
       <label className="row">
         <input type="checkbox" checked={facts.tall} onChange={(e) => save({ tall: e.target.checked })} /> Tall shelf (fits oversized books)
       </label>
+      {error && <span className="error">{error}</span>}
     </div>
   );
 }

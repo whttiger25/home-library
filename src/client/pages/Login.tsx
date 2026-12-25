@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { api } from '../api';
+import { messageOf } from '../components/Loading';
 
-export function Login({ onDone }: { onDone: () => void }) {
+export function Login({ onDone }: { onDone: () => Promise<string | null> }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -17,9 +18,9 @@ export function Login({ onDone }: { onDone: () => void }) {
           setError(null);
           try {
             await api('/login', { method: 'POST', json: { password } });
-            onDone();
+            setError(await onDone());
           } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
+            setError(messageOf(err));
           } finally {
             setBusy(false);
           }

@@ -10,7 +10,9 @@ export const FILTER_KEYS = ['where', 'language', 'age', 'genre', 'fiction', 'rea
 export type FilterKey = (typeof FILTER_KEYS)[number];
 export type Filters = Record<FilterKey, string[]>;
 
-const parseDate = (s: string | null) => (s ? new Date(s.length <= 10 ? s : s.replace(' ', 'T') + 'Z') : null);
+/** A stored date. "2026-03-04 05:06:07" is UTC; "2026-03-04" is that day here (read as UTC it would
+ *  show as the day before in the Americas). */
+export const parseDate = (s: string | null) => (s ? new Date(s.length <= 10 ? `${s}T00:00:00` : s.replace(' ', 'T') + 'Z') : null);
 
 /** On a shelf in the records, but not seen in a photo for 30+ days. */
 export function isMissing(b: CatalogBook): boolean {
@@ -68,7 +70,8 @@ export function matches(b: CatalogBook, key: FilterKey, v: string): boolean {
         case 'wishlist':
           return b.wishlist;
         case 'not_seen':
-          return !b.location && b.status === 'on_shelf';
+          // It was on a shelf once: not a wishlist book, nor one never given a place.
+          return !b.location && b.status === 'on_shelf' && !b.wishlist && !!b.last_seen;
         case 'missing':
           return isMissing(b) || b.status === 'missing';
         default:

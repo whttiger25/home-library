@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { PhotoProgress } from '../../shared/types';
-import { ApiError, api } from '../api';
+import { api } from '../api';
+import { messageOf } from '../components/Loading';
 import { dismissJob, forgetPhoto, partLabel, resumeScan, startScan, useLocalJobs, type ScanTarget } from '../scanQueue';
 import { reloadCatalog } from '../catalog';
 import { useLibrary } from './Library';
@@ -9,13 +10,16 @@ import { useLibrary } from './Library';
 type Parsed = ScanTarget & { understood: boolean; question: string };
 
 export function Scan() {
-  const { data: lib, reload } = useLibrary();
+  const { data: lib, error: libError, reload } = useLibrary();
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [description, setDescription] = useState('');
   const [target, setTarget] = useState<Parsed | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Free each preview once it's replaced or no longer shown.
+  useEffect(() => () => void (preview && URL.revokeObjectURL(preview)), [preview]);
 
   function pick(f: File | undefined) {
     if (!f) return;
@@ -46,7 +50,7 @@ export function Scan() {
         question: r.question,
       });
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(messageOf(e));
     } finally {
       setBusy(false);
     }
@@ -198,6 +202,14 @@ export function Scan() {
             </div>
           </div>
         )}
+        {target && libError && (
+          <p className="error small">
+            Your rooms and bookcases couldn’t be loaded. {libError}{' '}
+            <button className="link inline" onClick={reload}>
+              Try again
+            </button>
+          </p>
+        )}
         {error && <p className="error">{error}</p>}
       </section>
 
@@ -235,6 +247,7 @@ function stageText(p: PhotoProgress): string {
   if (p.status === 'failed') return p.error ?? 'Failed';
   if (p.status === 'uploaded') return 'Upload interrupted before the shelves were found';
   if (p.status === 'layout_done') return `Upload interrupted (${p.crops_uploaded} of ${p.crops_total} shelf sections sent)`;
+  if (p.status === 'reading' && p.stalled) return 'Reading stopped part-way. Tap Retry to carry on from there.';
   if (p.status === 'reading') {
     if (p.crops_done < p.crops_total) return `Reading spines: ${p.crops_done} of ${p.crops_total} sections done, ${p.spines} spines so far`;
     return `Looking up books: ${p.matched + p.review} of ${p.spines} done`;
@@ -245,18 +258,25 @@ function stageText(p: PhotoProgress): string {
 function Progress() {
   const local = useLocalJobs();
   const [photos, setPhotos] = useState<PhotoProgress[]>([]);
+  const [offline, setOffline] = useState<string | null>(null); // the list couldn't be refreshed
+  const [failed, setFailed] = useState<{ id: number; message: string } | null>(null); // a Retry or Delete that didn't work
+  const [working, setWorking] = useState<number | null>(null);
 
   useEffect(() => {
     let alive = true;
     let lastReady = -1;
     const load = () =>
-      api<{ photos: PhotoProgress[] }>('/photos?limit=15').then((r) => {
-        if (!alive) return;
-        setPhotos(r.photos);
-        const ready = r.photos.filter((x) => x.status === 'ready').length;
-        if (lastReady >= 0 && ready !== lastReady) reloadCatalog();
-        lastReady = ready;
-      });
+      api<{ photos: PhotoProgress[] }>('/photos?limit=15').then(
+        (r) => {
+          if (!alive) return;
+          setPhotos(r.photos);
+          setOffline(null);
+          const ready = r.photos.filter((x) => x.status === 'ready').length;
+          if (lastReady >= 0 && ready !== lastReady) reloadCatalog();
+          lastReady = ready;
+        },
+        (e: unknown) => alive && setOffline(messageOf(e)), // tried again in a few seconds
+      );
     load();
     const t = setInterval(load, 4000);
     return () => {
@@ -265,26 +285,53 @@ function Progress() {
     };
   }, []);
 
+  async function act(id: number, fn: () => Promise<void>) {
+    setWorking(id);
+    setFailed(null);
+    try {
+      await fn();
+    } catch (e) {
+      setFailed({ id, message: messageOf(e) });
+    } finally {
+      setWorking(null);
+    }
+  }
+
   const activeLocal = local.filter((j) => j.stage !== 'handed_off' || !photos.some((p) => p.id === j.photoId));
-  const handedOff = new Set(local.filter((j) => j.stage !== 'error').map((j) => j.photoId));
+  const handedOff = new Set(local.filter((j) => j.stage === 'handed_off').map((j) => j.photoId));
+  // Still being sent from this phone: its own card above says how far it is.
+  const sending = new Set(local.filter((j) => j.stage !== 'handed_off' && j.stage !== 'error').map((j) => j.photoId));
 
   return (
     <section className="stack">
       {(activeLocal.length > 0 || photos.length > 0) && <h2>Recent photos</h2>}
+      {offline && <p className="error small">{offline} The list below may be out of date.</p>}
       {activeLocal.map((j) => (
-        <div key={j.localId} className="card row">
+        <div key={j.localId} className={`card row ${j.stage === 'error' ? 'top' : ''}`}>
           {j.previewUrl && <img className="thumb" src={j.previewUrl} alt="" />}
           <div className="grow">
             <strong>{j.label}</strong>
             <div className={j.stage === 'error' ? 'error small' : 'muted small'}>{j.stage === 'error' ? j.error : j.detail}</div>
             {j.qualityNote && <div className="warn-text small">Photo note: {j.qualityNote}</div>}
+            {j.stage === 'error' && (
+              <div className="row wrap" style={{ marginTop: 8 }}>
+                {j.retry && (
+                  <button className="primary" onClick={j.retry}>
+                    Try again
+                  </button>
+                )}
+                <button onClick={() => dismissJob(j.localId)}>Dismiss</button>
+              </div>
+            )}
           </div>
-          {j.stage === 'error' && <button onClick={() => dismissJob(j.localId)}>Dismiss</button>}
         </div>
       ))}
-      {photos.map((p) => {
-        const busy = p.status === 'reading' || (handedOff.has(p.id) && p.status !== 'ready' && p.status !== 'failed');
-        const interrupted = (p.status === 'uploaded' || p.status === 'layout_done') && !handedOff.has(p.id);
+      {photos.filter((p) => !sending.has(p.id)).map((p) => {
+        const sent = p.status === 'uploaded' || p.status === 'layout_done';
+        const stopped = p.status === 'reading' && !!p.stalled;
+        const busy = (p.status === 'reading' && !stopped) || (sent && handedOff.has(p.id));
+        const interrupted = sent && !handedOff.has(p.id);
+        const retryable = p.status === 'failed' || stopped;
         return (
           <div key={p.id} className="card row wrap">
             <div className="grow">
@@ -292,34 +339,38 @@ function Progress() {
                 {p.room} › {p.bookcase}
                 {p.part !== 'whole' && <span className="muted"> · {partLabel(p.part)}</span>}
               </strong>
-              <div className={p.status === 'failed' ? 'error small' : 'muted small'}>
-                {busy && <span className="spinner" />} {stageText(p)}
+              <div className={p.status === 'failed' ? 'error small' : stopped ? 'warn-text small' : 'muted small'}>
+                {busy && <span className="spinner" />} {sent && !interrupted ? 'Reading spines…' : stageText(p)}
               </div>
+              {failed?.id === p.id && <div className="error small">{failed.message}</div>}
             </div>
             {interrupted && <button onClick={() => resumeScan(p.id, `${p.room} › ${p.bookcase}`)}>Resume</button>}
-            {(p.status === 'failed' || (p.status === 'ready' && p.error)) && (
+            {(retryable || (p.status === 'ready' && p.error)) && (
               <button
-                onClick={async () => {
-                  const r = await api<{ next: string }>(`/photos/${p.id}/retry`, { method: 'POST' });
-                  if (r.next === 'layout') resumeScan(p.id, `${p.room} › ${p.bookcase}`);
-                }}
+                disabled={working === p.id}
+                onClick={() =>
+                  act(p.id, async () => {
+                    const r = await api<{ next: string }>(`/photos/${p.id}/retry`, { method: 'POST' });
+                    if (r.next === 'layout') resumeScan(p.id, `${p.room} › ${p.bookcase}`);
+                    else if (r.next === 'reading') setPhotos((list) => list.map((x) => (x.id === p.id ? { ...x, status: 'reading', stalled: 0, error: null } : x)));
+                  })
+                }
               >
-                {p.status === 'failed' ? 'Retry' : 'Read the rest'}
+                {retryable ? 'Retry' : 'Read the rest'}
               </button>
             )}
-            {(interrupted || p.status === 'failed') && (
+            {(interrupted || retryable) && (
               <button
                 className="danger"
-                onClick={async () => {
+                disabled={working === p.id}
+                onClick={() => {
                   if (!confirm('Delete this unfinished photo? (Use this if you already uploaded it again.)')) return;
-                  try {
+                  act(p.id, async () => {
                     await api(`/photos/${p.id}`, { method: 'DELETE' });
                     forgetPhoto(p.id);
                     setPhotos((list) => list.filter((x) => x.id !== p.id));
                     reloadCatalog();
-                  } catch {
-                    /* not deleted (e.g. view-only demo) */
-                  }
+                  });
                 }}
               >
                 Delete

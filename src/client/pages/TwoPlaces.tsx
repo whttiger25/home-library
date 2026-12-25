@@ -4,13 +4,14 @@ import { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { CatalogBook } from '../../shared/types';
 import { api } from '../api';
+import { Loading, messageOf } from '../components/Loading';
 import { reloadCatalog, useCatalog } from '../catalog';
 import { shortDate } from './Books';
 
 const where = (b: CatalogBook) => (b.location ? `${b.location.room} › ${b.location.bookcase} › shelf ${b.location.shelf}` : 'not on a shelf');
 
 export function TwoPlaces() {
-  const { books, twoPlaces, loaded } = useCatalog();
+  const { books, twoPlaces, loaded, error: loadError } = useCatalog();
   const byId = useMemo(() => new Map(books.map((b) => [b.copy_id, b])), [books]);
   const [done, setDone] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState<number | null>(null);
@@ -35,13 +36,13 @@ export function TwoPlaces() {
       setDone((x) => ({ ...x, [newer]: moved ? 'Same book: now recorded only in its new place, your notes kept' : 'Kept as two copies' }));
       await reloadCatalog();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(messageOf(e));
     } finally {
       setBusy(null);
     }
   }
 
-  if (!loaded) return <p className="muted">Loading…</p>;
+  if (!loaded) return <Loading error={loadError} retry={reloadCatalog} />;
   return (
     <div className="stack">
       <header className="page-head">

@@ -82,6 +82,7 @@ function dice(a: Set<string>, b: Set<string>): number {
 function tokenScore(q: Tok, d: Tok): number {
   if (q.t === d.t) return 1;
   if (q.t.length >= 2 && d.t.startsWith(q.t)) return 0.9;
+  if (q.t.length === 1 && /\p{L}/u.test(q.t) && d.t.startsWith(q.t)) return 0.5; // first letter typed so far
   if (q.t.length >= 3 && d.t.includes(q.t)) return 0.7;
   if (q.t.length >= 4 && Math.abs(q.t.length - d.t.length) <= 2) {
     const sim = dice(q.grams, d.grams);

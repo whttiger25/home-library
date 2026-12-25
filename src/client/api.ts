@@ -28,12 +28,18 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
     notifyReadOnly();
     throw new ApiError('View-only demo: changes aren’t saved.', 403, 'read_only');
   }
-  const res = await fetch(`/api${path}`, {
-    credentials: 'same-origin',
-    ...rest,
-    headers: { ...(json !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(rest.headers ?? {}) },
-    body: json !== undefined ? JSON.stringify(json) : rest.body,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`/api${path}`, {
+      credentials: 'same-origin',
+      ...rest,
+      headers: { ...(json !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(rest.headers ?? {}) },
+      body: json !== undefined ? JSON.stringify(json) : rest.body,
+    });
+  } catch {
+    // The browser's own words for this ("Load failed") don't say what to do.
+    throw new ApiError('Couldn’t reach the server. Check your connection and try again.', 0, 'offline');
+  }
   if (res.status === 401 && path !== '/login') onUnauthorized();
   const text = await res.text();
   let data: Record<string, unknown> = {};
