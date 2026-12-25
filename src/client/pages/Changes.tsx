@@ -1,4 +1,4 @@
-// What a rescan changed: added, moved, not seen again (with a decision for each), unchanged.
+// What a rescan changed: added, moved, back again, not seen again (with a decision for each), unchanged.
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api';
@@ -15,6 +15,8 @@ interface Loc {
 interface Data {
   added: { copy_id: number; title: string; to: Loc }[];
   moved: { copy_id: number; title: string; from: Loc; to: Loc }[];
+  /** Books that were marked given away, missing or loaned, and are here after all. */
+  back?: { copy_id: number; title: string; was: string; from: Loc | null; to: Loc }[];
   not_seen: {
     placement_id: number; copy_id: number; title: string; status: string; was: Loc;
     /** Another copy of this book seen elsewhere since: probably this one, moved. */
@@ -26,6 +28,8 @@ interface Data {
 }
 
 const where = (l: Loc, sameCase = false) => (sameCase ? `shelf ${l.shelf}` : `${l.room} › ${l.bookcase} › shelf ${l.shelf}`);
+
+const WAS_LABEL: Record<string, string> = { given_away: 'given away', missing: 'missing', loaned: 'loaned out' };
 
 const DONE_LABEL: Record<string, string> = {
   given_away: 'Given away',
@@ -82,7 +86,7 @@ export function Changes() {
   }
 
   if (!d) return <Loading error={loadError === 'not found' ? 'This photo has been deleted.' : loadError} retry={reload} />;
-  const total = d.added.length + d.moved.length + d.not_seen.length + d.unchanged;
+  const total = d.added.length + d.moved.length + (d.back?.length ?? 0) + d.not_seen.length + d.unchanged;
 
   return (
     <div className="stack">
@@ -138,6 +142,18 @@ export function Changes() {
             </div>
           ))}
           {error && <p className="error">{error}</p>}
+        </section>
+      )}
+
+      {(d.back?.length ?? 0) > 0 && (
+        <section className="card stack">
+          <h2>Back again</h2>
+          <p className="muted small">These are on the shelf after all, so they’re recorded here again.</p>
+          {d.back!.map((b) => (
+            <div key={b.copy_id} className="small">
+              <Link to={`/books/${b.copy_id}`}>{b.title}</Link> · was marked {WAS_LABEL[b.was] ?? b.was} · now on {where(b.to)}
+            </div>
+          ))}
         </section>
       )}
 

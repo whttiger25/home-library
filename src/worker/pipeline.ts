@@ -2,7 +2,7 @@
 import { cropBoxToPhoto, ownsBox } from '../shared/geometry';
 import { alignHalves, otherHalf, sectionDuplicates, type Part } from '../shared/overlap';
 import type { Candidate } from '../shared/types';
-import { findOrCreateWork, hasPersonal, linkPlacement, recomputePositions } from './books';
+import { findOrCreateWork, hasPersonal, linkPlacement, recomputePositions, takenAfter } from './books';
 import { backupTable } from './backup';
 import { copyCovers, kickCovers, searchCovers } from './covers';
 import { AiNotConfiguredError, BudgetExceededError, callClaude, callClaudeDetailed, imageBlock } from './claude';
@@ -121,8 +121,109 @@ export async function classifyUnclassified(env: Env, max = 200): Promise<number>
 export async function resumeReading(env: Env, photoId: number, baseUrl: string): Promise<void> {
   const unread = await all<{ id: number }>(env.DB, "SELECT id FROM photo_crops WHERE photo_id = ? AND status = 'uploaded' AND key IS NOT NULL", photoId);
   await queueSections(env, unread.map((r) => r.id), baseUrl);
-  await queueMatching(env, (await all<{ id: number }>(env.DB, "SELECT id FROM placements WHERE photo_id = ? AND current = 1 AND match_state = 'pending'", photoId)).map((r) => r.id));
+  await matchPhoto(env, photoId);
   await maybeFinishPhoto(env, photoId);
+}
+
+// ---------------------------------------------------------------- several photos of the same shelf
+
+/**
+ * SQL: a photo still "reading" though nothing has happened for 20 minutes, e.g. a job was lost. A
+ * section takes a minute or two to read, so the app then offers Retry. `p` is the photos alias.
+ */
+export const stalled = (p: string) => `(${p}.status = 'reading' AND ${p}.updated_at < datetime('now', '-20 minutes')
+      AND NOT EXISTS (SELECT 1 FROM placements a WHERE a.photo_id = ${p}.id AND a.seen_at >= datetime('now', '-20 minutes')))`;
+
+/** SQL: photos p and q show some of the same shelf. (A left part and a right part don't.) */
+const SAME_SHELF = `q.bookcase_id = p.bookcase_id AND q.id != p.id AND (q.part = 'whole' OR p.part = 'whole' OR q.part = p.part)
+      AND EXISTS (SELECT 1 FROM photo_crops m JOIN photo_crops t ON t.shelf_idx = m.shelf_idx WHERE m.photo_id = p.id AND t.photo_id = q.id)`;
+
+/**
+ * SQL: photo p has to wait for another photo of the same shelf that began reading before it. Books
+ * are matched one photo at a time: side by side, neither would see the books the other is adding,
+ * and each would add its own. One that has stalled holds nobody up.
+ */
+export const waiting = `(p.status = 'reading' AND EXISTS (SELECT 1 FROM photos q WHERE ${SAME_SHELF} AND q.status = 'reading'
+      AND (q.updated_at < p.updated_at OR (q.updated_at = p.updated_at AND q.id < p.id)) AND NOT ${stalled('q')}))`;
+
+/** SQL: `n` is a photo taken after photo p that has read shelf section `c` of the same bookcase. */
+const READ_SINCE = `JOIN photos n ON n.bookcase_id = p.bookcase_id AND n.status = 'ready' AND n.id != p.id
+        AND ${takenAfter('n', 'p')}
+      JOIN photo_crops c ON c.photo_id = n.id AND c.status = 'done'`;
+
+/** SQL: the sightings a photo of this part of a shelf replaces: the same part, or that side of a whole-width photo. */
+function inPart(part: Part): string {
+  const centre = "(json_extract(bbox, '$.x') + json_extract(bbox, '$.w') / 2)";
+  if (part === 'left') return ` AND (part = 'left' OR (COALESCE(part, 'whole') = 'whole' AND bbox IS NOT NULL AND ${centre} < 0.5))`;
+  if (part === 'right') return ` AND (part = 'right' OR (COALESCE(part, 'whole') = 'whole' AND bbox IS NOT NULL AND ${centre} >= 0.5))`;
+  return '';
+}
+
+/** Shelves (1 = top) this photo needn't be read for: a photo taken after it has already shown them. */
+export async function shelvesReadSince(db: D1Database, photoId: number): Promise<Set<number>> {
+  const rows = await all<{ shelf_idx: number }>(
+    db,
+    `SELECT DISTINCT c.shelf_idx FROM photos p ${READ_SINCE} WHERE p.id = ? AND (n.part = 'whole' OR n.part = p.part)`,
+    photoId,
+  );
+  return new Set(rows.map((r) => r.shelf_idx));
+}
+
+/**
+ * Leave the books of an older photo, read late, to the photos taken after it: its spines on those
+ * shelves are kept as replaced by the newer photo, and never matched. (Deleting the newer photo
+ * brings them back.)
+ */
+async function yieldToNewer(env: Env, photoId: number): Promise<void> {
+  const newer = await all<{ id: number; part: Part; shelf_id: number }>(
+    env.DB,
+    `SELECT DISTINCT n.id, n.part, s.id AS shelf_id FROM photos p ${READ_SINCE}
+       JOIN shelves s ON s.bookcase_id = p.bookcase_id AND s.idx = c.shelf_idx
+      WHERE p.id = ? ORDER BY n.created_at DESC, n.id DESC`,
+    photoId,
+  );
+  const changed = new Set<number>();
+  for (const n of newer) {
+    const r = await run(
+      env.DB,
+      `UPDATE placements SET current = 0, retired_by_photo = ?
+        WHERE photo_id = ? AND shelf_id = ? AND crop_id IS NOT NULL AND current = 1 AND match_state IN ('pending', 'not_book')${inPart(n.part)}`,
+      n.id,
+      photoId,
+      n.shelf_id,
+    );
+    if (r.meta.changes) changed.add(n.shelf_id);
+  }
+  if (changed.size) await recomputePositions(env.DB, [...changed]);
+}
+
+/**
+ * Queue a photo's waiting spines for matching (or one section's), unless another photo of the same
+ * shelf has to finish first; that one calls back here when it does (see startWaiting).
+ */
+async function matchPhoto(env: Env, photoId: number, cropId?: number): Promise<void> {
+  const p = await first<{ waiting: number }>(env.DB, `SELECT ${waiting} AS waiting FROM photos p WHERE p.id = ?`, photoId);
+  if (!p || p.waiting) return;
+  await yieldToNewer(env, photoId);
+  const spines = await all<{ id: number }>(
+    env.DB,
+    `SELECT id FROM placements WHERE ${cropId == null ? 'photo_id' : 'crop_id'} = ? AND current = 1 AND match_state = 'pending'`,
+    cropId ?? photoId,
+  );
+  await queueMatching(env, spines.map((s) => s.id));
+}
+
+/** Photos being read that show some of the same shelf as this one, the first to begin first. */
+export async function readingSameShelf(db: D1Database, photoId: number): Promise<number[]> {
+  return (await all<{ id: number }>(db, `SELECT q.id FROM photos p JOIN photos q ON ${SAME_SHELF} WHERE p.id = ? AND q.status = 'reading' ORDER BY q.updated_at, q.id`, photoId)).map((r) => r.id);
+}
+
+/** A photo is out of the way (finished, deleted, or sent to the back): match those that waited for it. */
+export async function startWaiting(env: Env, photoIds: number[]): Promise<void> {
+  for (const id of photoIds) {
+    await matchPhoto(env, id);
+    await maybeFinishPhoto(env, id); // nothing may be left to match
+  }
 }
 
 /** Queue shelf sections for reading. (A queue takes at most 100 messages at once.) */
@@ -299,17 +400,15 @@ async function readCrop(env: Env, cropId: number, baseUrl: string): Promise<void
  * Once the shelf's sections are all read, spines read twice where sections overlap are counted
  * once, and for a left/right part photo, books also in the other part's photo (both before
  * matching, so nothing is added twice). Then this section's waiting spines are queued for
- * matching (a match job skips any that are no longer waiting).
+ * matching (a match job skips any that are no longer waiting), once no other photo of the same
+ * shelf is ahead of this one.
  */
 async function afterSectionRead(env: Env, photo: { id: number; bookcase_id: number; part: Part }, shelfIdx: number, cropId: number | null): Promise<void> {
   const shelf = await first<{ id: number }>(env.DB, 'SELECT id FROM shelves WHERE bookcase_id = ? AND idx = ?', photo.bookcase_id, shelfIdx);
   if (!shelf) return;
   await dedupeSections(env, photo.id, shelfIdx, shelf.id);
   if (photo.part !== 'whole') await dedupeHalves(env, photo.id, photo.bookcase_id, photo.part, shelfIdx, shelf.id);
-  if (cropId != null) {
-    const waiting = (await all<{ id: number }>(env.DB, "SELECT id FROM placements WHERE crop_id = ? AND current = 1 AND match_state = 'pending'", cropId)).map((r) => r.id);
-    await queueMatching(env, waiting);
-  }
+  if (cropId != null) await matchPhoto(env, photo.id, cropId);
   await recomputePositions(env.DB, [shelf.id]);
   await maybeFinishPhoto(env, photo.id);
 }
@@ -654,21 +753,16 @@ export async function maybeFinishPhoto(env: Env, photoId: number): Promise<void>
   );
   const shelfIds = shelves.map((s) => s.shelf_id);
   if (shelfIds.length) {
-    // Older sightings on these shelves that weren't seen again are no longer current.
+    // Sightings on these shelves from before this photo was taken, and not seen again, are no longer current.
     // (Books added by hand after this photo was taken are left alone.) A left/right part photo
     // only replaces sightings in its own part: from earlier photos of the same part, or from
     // whole-width photos on that side of the shelf.
     const part = (await first<{ part: Part }>(env.DB, 'SELECT part FROM photos WHERE id = ?', photoId))?.part ?? 'whole';
-    const centre = "(json_extract(bbox, '$.x') + json_extract(bbox, '$.w') / 2)";
-    const inPart =
-      part === 'left'
-        ? ` AND (part = 'left' OR (COALESCE(part, 'whole') = 'whole' AND bbox IS NOT NULL AND ${centre} < 0.5))`
-        : part === 'right'
-          ? ` AND (part = 'right' OR (COALESCE(part, 'whole') = 'whole' AND bbox IS NOT NULL AND ${centre} >= 0.5))`
-          : '';
     const inShelves = inIds('shelf_id');
     const stale = `current = 1 AND (photo_id IS NULL OR photo_id != ?) AND ${inShelves}
-                   AND seen_at <= (SELECT created_at FROM photos WHERE id = ?)${inPart}`;
+                   AND (SELECT CASE WHEN placements.crop_id IS NULL THEN placements.seen_at <= me.created_at -- placed by hand
+                                    ELSE NOT EXISTS (SELECT 1 FROM photos o WHERE o.id = placements.photo_id AND ${takenAfter('o', 'me')}) END
+                          FROM photos me WHERE me.id = ?)${inPart(part)}`;
     await env.DB.batch([
       env.DB.prepare(
         `UPDATE review_items SET state = 'resolved', resolution = 'superseded by a newer photo', resolved_at = datetime('now')
@@ -678,11 +772,12 @@ export async function maybeFinishPhoto(env: Env, photoId: number): Promise<void>
     ]);
     await recomputePositions(env.DB, shelfIds);
   }
+  const sameShelf = await readingSameShelf(env.DB, photoId);
   const allFailed = crops.failed === crops.total;
   const firstError = crops.failed
     ? (await first<{ error: string | null }>(env.DB, "SELECT error FROM photo_crops WHERE photo_id = ? AND status = 'failed' LIMIT 1", photoId))?.error
     : null;
-  await run(
+  const finished = await run(
     env.DB,
     "UPDATE photos SET status = ?, error = ?, updated_at = datetime('now') WHERE id = ? AND status = 'reading'",
     allFailed ? 'failed' : 'ready',
@@ -693,4 +788,5 @@ export async function maybeFinishPhoto(env: Env, photoId: number): Promise<void>
         : null,
     photoId,
   );
+  if (finished.meta.changes) await startWaiting(env, sameShelf);
 }

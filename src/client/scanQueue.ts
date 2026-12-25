@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from 'react';
 import { api, imgUrl } from './api';
 import { cropToJpeg, loadBitmap, originalAsJpeg, resizeToJpeg } from './image';
+import { forgetAllUnsent, forgetUnsent, keepUnsent, unsentPhotos, type UnsentPhoto } from './outbox';
 
 export interface ScanTarget {
   room_id: number | null;
@@ -29,6 +30,8 @@ export interface LocalJob {
   previewUrl?: string;
   /** Set when a photo never reached the server: sends the same photo again, so it isn't lost. */
   retry?: () => void;
+  /** Not on the server yet, and also stored on this phone, so it survives closing the app. */
+  kept?: boolean;
 }
 
 let jobs: LocalJob[] = [];
@@ -57,6 +60,21 @@ export function forgetPhoto(photoId: number) {
 
 export function dismissJob(localId: string) {
   drop((j) => j.localId === localId);
+}
+
+/** Delete a photo that was never sent, from this phone's storage too. */
+export async function deleteUnsent(localId: string) {
+  await forgetUnsent(localId).catch(() => {}); // storage unavailable: nothing was kept there
+  dismissJob(localId);
+}
+
+/** How many photos only this phone has. */
+export const unsentCount = () => jobs.filter((j) => j.kept || j.retry).length;
+
+/** Signing out: leave no photos behind on the phone. */
+export async function clearUnsent() {
+  await forgetAllUnsent().catch(() => {});
+  drop((j) => !!j.kept || !!j.retry);
 }
 
 /** Take cards off the list, and let the browser free their photos. */
@@ -94,11 +112,35 @@ async function cropAndUpload(localId: string, photoId: number, bmp: ImageBitmap,
 
 /** Start processing a newly taken photo. Returns immediately. */
 export function startScan(file: File, target: ScanTarget) {
-  const localId = crypto.randomUUID();
   const label = `${target.room_name} › ${target.bookcase_name}${target.whole ? '' : ` › shelf ${target.shelves.join(', ')}`}${target.part !== 'whole' ? ` (${partLabel(target.part)})` : ''}`;
-  jobs = [{ localId, label, stage: 'preparing', detail: 'Preparing photo…', previewUrl: URL.createObjectURL(file) }, ...jobs];
+  const photo: UnsentPhoto = { id: crypto.randomUUID(), at: Date.now(), label, target, file };
+  jobs = [{ localId: photo.id, label, stage: 'preparing', detail: 'Preparing photo…', previewUrl: URL.createObjectURL(file) }, ...jobs];
   emit();
+  const kept = keepUnsent(photo).then(
+    () => {
+      if (jobs.some((j) => j.localId === photo.id && j.photoId == null)) update(photo.id, { kept: true });
+      else return forgetUnsent(photo.id); // saved so slowly that it's already sent
+    },
+    () => {}, // no storage (e.g. private browsing): it's only safe while the app stays open
+  );
+  // Storage that never answers mustn't hold up sending.
+  Promise.race([kept, new Promise((r) => setTimeout(r, 4000))]).then(() => send(photo));
+}
 
+/** Photos kept from an earlier visit, not sent yet: shown under Scan, to send or delete. */
+export async function restoreUnsent() {
+  const photos = await unsentPhotos();
+  const back = photos.filter((p) => !jobs.some((j) => j.localId === p.id));
+  if (!back.length) return;
+  jobs = [...jobs, ...back.map((p): LocalJob => ({ localId: p.id, label: p.label, stage: 'error', kept: true, previewUrl: URL.createObjectURL(p.file), retry: () => send(p) }))];
+  emit();
+}
+if (typeof indexedDB !== 'undefined') restoreUnsent().catch(() => {}); // storage unavailable: nothing kept
+
+/** Send a photo (again): upload it, find its shelves, and send those. */
+function send(photo: UnsentPhoto) {
+  const { id: localId, target, file } = photo;
+  update(localId, { stage: 'preparing', detail: 'Preparing photo…', error: undefined, retry: undefined });
   (async () => {
     const bmp = await loadBitmap(file);
     try {
@@ -118,8 +160,14 @@ export function startScan(file: File, target: ScanTarget) {
       form.set('shelves', JSON.stringify(target.shelves));
       form.set('part', target.part);
       form.set('description', target.description);
-      const { id } = await api<{ id: number }>('/photos', { method: 'POST', body: form });
-      update(localId, { photoId: id });
+      // The server recognises a photo it already has (the reply was lost), and dates this one from
+      // when you took it: a newer photo of the same shelf sent meanwhile must win.
+      form.set('client_id', localId);
+      form.set('waited_ms', String(Date.now() - photo.at));
+      const { id, status } = await api<{ id: number; status: string }>('/photos', { method: 'POST', body: form });
+      update(localId, { photoId: id, kept: false });
+      forgetUnsent(localId).catch(() => {}); // if that fails, the server will know the photo
+      if (status !== 'uploaded' && status !== 'layout_done') return dismissJob(localId); // further along already: see its own card
       await cropAndUpload(localId, id, bmp, work.width, work.height);
     } finally {
       bmp.close();
@@ -127,11 +175,7 @@ export function startScan(file: File, target: ScanTarget) {
   })().catch((e: unknown) => {
     // Once the server has the photo, its own card offers Resume; before that, only this phone has it.
     const sent = jobs.find((j) => j.localId === localId)?.photoId != null;
-    const retry = () => {
-      dismissJob(localId);
-      startScan(file, target);
-    };
-    update(localId, { stage: 'error', error: e instanceof Error ? e.message : String(e), retry: sent ? undefined : retry });
+    update(localId, { stage: 'error', error: e instanceof Error ? e.message : String(e), retry: sent ? undefined : () => send(photo) });
   });
 }
 
@@ -146,12 +190,14 @@ export function resumeScan(photoId: number, label: string) {
   jobs = [{ localId, photoId, label, stage: 'preparing', detail: 'Downloading photo to resume…' }, ...jobs];
   emit();
   (async () => {
+    const r = await api<{ next: string; note?: string }>(`/photos/${photoId}/retry`, { method: 'POST' });
+    if (r.next === 'not_needed') throw new Error(r.note);
+    if (r.note) update(localId, { qualityNote: r.note });
     const info = await api<{ photo: { width: number; height: number }; keys: { key_work: string; key_original: string | null } }>(`/photos/${photoId}`);
     const res = await fetch(imgUrl(info.keys.key_original ?? info.keys.key_work), { credentials: 'same-origin' });
     if (!res.ok) throw new Error('Could not download the photo');
     const bmp = await loadBitmap(await res.blob());
     try {
-      await api(`/photos/${photoId}/retry`, { method: 'POST' });
       await cropAndUpload(localId, photoId, bmp, info.photo.width, info.photo.height);
     } finally {
       bmp.close();

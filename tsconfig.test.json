@@ -19,6 +19,9 @@
     "test/budget.test.ts",
     "test/claude.test.ts",
     "test/two-places.test.ts",
-    "test/sweep.test.ts"
+    "test/sweep.test.ts",
+    "test/rescan.test.ts",
+    "test/backup.test.ts",
+    "scripts"
   ]
 }

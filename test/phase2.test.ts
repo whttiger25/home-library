@@ -69,6 +69,12 @@ describe('series', () => {
     expect(g[0].gaps).toEqual([2, 4]);
     expect(g[0].name).toBe('Thomas & Friends');
   });
+  it('does not count a book on the wishlist as owned', () => {
+    const vol = (n: number, wishlist = false) => ({ id: n, title: `Vol ${n}`, series: 'Narnia', series_index: n, wishlist });
+    const [g] = groupSeries([vol(1), vol(2, true), vol(3), vol(7, true)]);
+    expect(g.gaps).toEqual([2]);
+    expect(g.books).toHaveLength(4);
+  });
 });
 
 describe('spine colours', () => {

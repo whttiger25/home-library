@@ -11,7 +11,7 @@ export interface SectionFilter {
   fiction?: boolean;
   genres_any?: string[]; // case-insensitive substring match on genre
   themes_any?: string[]; // any of these themes (case-insensitive)
-  keywords_any?: string[]; // any of these words in title, series or tags
+  keywords_any?: string[]; // any of these words (or how one starts) in title, series or tags
   series_only?: boolean; // only books that belong to a series
 }
 
@@ -77,6 +77,14 @@ export interface Layout {
 
 const lower = (s: string | null | undefined) => (s ?? '').toLowerCase();
 
+/** Does a word in the text start with this? "cat" is in "Black Cats", but not in "Education". */
+function hasWordStarting(text: string, start: string): boolean {
+  for (let i = text.indexOf(start); i >= 0; i = text.indexOf(start, i + 1)) {
+    if (i === 0 || !/[\p{L}\p{N}]/u.test(text[i - 1])) return true;
+  }
+  return false;
+}
+
 export function matches(b: PlannerBook, f: SectionFilter): boolean {
   if (f.languages?.length && !f.languages.includes(b.language ?? '')) return false;
   if (f.age_bands?.length && !(b.age_band && f.age_bands.includes(b.age_band))) return false;
@@ -85,7 +93,7 @@ export function matches(b: PlannerBook, f: SectionFilter): boolean {
   if (f.themes_any?.length && !f.themes_any.some((t) => b.themes.some((x) => lower(x) === lower(t)))) return false;
   if (f.keywords_any?.length) {
     const hay = `${lower(b.title)} ${lower(b.series)} ${b.tags.map(lower).join(' ')}`;
-    if (!f.keywords_any.some((k) => hay.includes(lower(k)))) return false;
+    if (!f.keywords_any.some((k) => hasWordStarting(hay, lower(k).trim()))) return false;
   }
   if (f.series_only && !b.series) return false;
   return true;

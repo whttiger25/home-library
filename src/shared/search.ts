@@ -139,12 +139,14 @@ export interface SeriesBook {
   series: string | null | undefined;
   series_index: number | null | undefined;
   title: string;
+  /** Wanted, not owned. */
+  wishlist?: boolean;
 }
 
 export interface SeriesGroup<T extends SeriesBook> {
   name: string;
   books: T[];
-  /** Whole-number volumes missing between 1 and the highest number owned. */
+  /** Whole-number volumes missing between 1 and the highest number owned. (On the wishlist isn't owned.) */
   gaps: number[];
 }
 
@@ -163,7 +165,7 @@ export function groupSeries<T extends SeriesBook>(books: T[]): SeriesGroup<T>[] 
     .map((g) => {
       const name = [...g.names.entries()].sort((a, b) => b[1] - a[1])[0][0];
       const books = [...g.books].sort((a, b) => (a.series_index ?? 1e9) - (b.series_index ?? 1e9) || a.title.localeCompare(b.title));
-      const owned = new Set(books.map((b) => b.series_index).filter((n): n is number => n != null && Number.isInteger(n) && n > 0));
+      const owned = new Set(books.filter((b) => !b.wishlist).map((b) => b.series_index).filter((n): n is number => n != null && Number.isInteger(n) && n > 0));
       const max = Math.max(0, ...owned);
       const gaps: number[] = [];
       if (owned.size >= 2) for (let i = 1; i < max; i++) if (!owned.has(i)) gaps.push(i);

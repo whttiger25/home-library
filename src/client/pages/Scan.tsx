@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import type { PhotoProgress } from '../../shared/types';
 import { api } from '../api';
 import { messageOf } from '../components/Loading';
-import { dismissJob, forgetPhoto, partLabel, resumeScan, startScan, useLocalJobs, type ScanTarget } from '../scanQueue';
+import { deleteUnsent, dismissJob, forgetPhoto, partLabel, resumeScan, startScan, useLocalJobs, type ScanTarget } from '../scanQueue';
 import { reloadCatalog } from '../catalog';
 import { useLibrary } from './Library';
 
@@ -250,16 +250,17 @@ function stageText(p: PhotoProgress): string {
   if (p.status === 'reading' && p.stalled) return 'Reading stopped part-way. Tap Retry to carry on from there.';
   if (p.status === 'reading') {
     if (p.crops_done < p.crops_total) return `Reading spines: ${p.crops_done} of ${p.crops_total} sections done, ${p.spines} spines so far`;
+    if (p.waiting) return `${p.spines} spines read. Waiting for an earlier photo of this shelf to finish, so no book is added twice.`;
     return `Looking up books: ${p.matched + p.review} of ${p.spines} done`;
   }
-  return `${p.matched} books added${p.review ? `, ${p.review} to review` : ''}${p.duplicates ? `, ${p.duplicates} already in the other part's photo` : ''}${p.error ? ` (${p.error})` : ''}`;
+  return `${p.matched} books added${p.left_to_newer ? `, ${p.left_to_newer} left to a newer photo of this shelf` : ''}${p.review ? `, ${p.review} to review` : ''}${p.duplicates ? `, ${p.duplicates} already in the other part's photo` : ''}${p.error ? ` (${p.error})` : ''}`;
 }
 
 function Progress() {
   const local = useLocalJobs();
   const [photos, setPhotos] = useState<PhotoProgress[]>([]);
   const [offline, setOffline] = useState<string | null>(null); // the list couldn't be refreshed
-  const [failed, setFailed] = useState<{ id: number; message: string } | null>(null); // a Retry or Delete that didn't work
+  const [notice, setNotice] = useState<{ id: number; message: string; warn?: boolean } | null>(null); // a Retry or Delete that didn't work, or something to know about it
   const [working, setWorking] = useState<number | null>(null);
 
   useEffect(() => {
@@ -287,11 +288,11 @@ function Progress() {
 
   async function act(id: number, fn: () => Promise<void>) {
     setWorking(id);
-    setFailed(null);
+    setNotice(null);
     try {
       await fn();
     } catch (e) {
-      setFailed({ id, message: messageOf(e) });
+      setNotice({ id, message: messageOf(e) });
     } finally {
       setWorking(null);
     }
@@ -311,7 +312,11 @@ function Progress() {
           {j.previewUrl && <img className="thumb" src={j.previewUrl} alt="" />}
           <div className="grow">
             <strong>{j.label}</strong>
-            <div className={j.stage === 'error' ? 'error small' : 'muted small'}>{j.stage === 'error' ? j.error : j.detail}</div>
+            {j.stage !== 'error' && <div className="muted small">{j.detail}</div>}
+            {j.stage === 'error' && j.error && <div className="error small">{j.error}</div>}
+            {j.stage === 'error' && j.retry && (
+              <div className="warn-text small">{j.kept ? 'Not sent yet. The photo is kept on this phone.' : 'Not sent yet. This phone couldn’t store the photo, so keep the app open until it’s sent.'}</div>
+            )}
             {j.qualityNote && <div className="warn-text small">Photo note: {j.qualityNote}</div>}
             {j.stage === 'error' && (
               <div className="row wrap" style={{ marginTop: 8 }}>
@@ -320,7 +325,13 @@ function Progress() {
                     Try again
                   </button>
                 )}
-                <button onClick={() => dismissJob(j.localId)}>Dismiss</button>
+                {j.retry ? (
+                  <button className="danger" onClick={() => confirm('Delete this photo? It hasn’t been sent, and this phone has the only copy.') && deleteUnsent(j.localId)}>
+                    Delete
+                  </button>
+                ) : (
+                  <button onClick={() => dismissJob(j.localId)}>Dismiss</button>
+                )}
               </div>
             )}
           </div>
@@ -342,7 +353,7 @@ function Progress() {
               <div className={p.status === 'failed' ? 'error small' : stopped ? 'warn-text small' : 'muted small'}>
                 {busy && <span className="spinner" />} {sent && !interrupted ? 'Reading spines…' : stageText(p)}
               </div>
-              {failed?.id === p.id && <div className="error small">{failed.message}</div>}
+              {notice?.id === p.id && <div className={`small ${notice.warn ? 'warn-text' : 'error'}`}>{notice.message}</div>}
             </div>
             {interrupted && <button onClick={() => resumeScan(p.id, `${p.room} › ${p.bookcase}`)}>Resume</button>}
             {(retryable || (p.status === 'ready' && p.error)) && (
@@ -350,7 +361,8 @@ function Progress() {
                 disabled={working === p.id}
                 onClick={() =>
                   act(p.id, async () => {
-                    const r = await api<{ next: string }>(`/photos/${p.id}/retry`, { method: 'POST' });
+                    const r = await api<{ next: string; note?: string }>(`/photos/${p.id}/retry`, { method: 'POST' });
+                    if (r.note) setNotice({ id: p.id, message: r.note, warn: true });
                     if (r.next === 'layout') resumeScan(p.id, `${p.room} › ${p.bookcase}`);
                     else if (r.next === 'reading') setPhotos((list) => list.map((x) => (x.id === p.id ? { ...x, status: 'reading', stalled: 0, error: null } : x)));
                   })
@@ -376,7 +388,7 @@ function Progress() {
                 Delete
               </button>
             )}
-            {p.status === 'ready' && p.replaced > 0 && (
+            {p.status === 'ready' && (p.replaced > 0 || p.back > 0) && (
               <Link className="button" to={`/photos/${p.id}/changes`}>
                 Changes
               </Link>
@@ -386,7 +398,7 @@ function Progress() {
                 Review
               </Link>
             )}
-            {p.status === 'ready' && p.review === 0 && p.replaced === 0 && (
+            {p.status === 'ready' && p.review === 0 && p.replaced === 0 && p.back === 0 && (
               <Link className="button" to={`/bookcases/${p.bookcase_id}`}>
                 View
               </Link>

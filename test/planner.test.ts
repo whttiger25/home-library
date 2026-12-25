@@ -23,6 +23,16 @@ describe('sections', () => {
     expect(matches(book({ fiction: false }), { fiction: true })).toBe(false);
   });
 
+  it('matches a keyword from the start of a word, not inside one', () => {
+    const cat = (over: Parameters<typeof book>[0], k = 'Cat') => matches(book(over), { keywords_any: [k] });
+    expect(['Black Cats', 'The Cat in the Hat', 'Splat (cat)', 'Cat'].map((title) => cat({ title }))).toEqual([true, true, true, true]);
+    expect(['Education', 'Bobcat', 'Vacations'].map((title) => cat({ title }))).toEqual([false, false, false]);
+    expect(cat({ title: 'Education of a Cat' })).toBe(true);
+    expect(cat({ title: 'x', tags: ['cats'] })).toBe(true);
+    expect(cat({ title: 'El niño y el árbol' }, 'árbol ')).toBe(true);
+    expect(cat({ title: 'Smådjur' }, 'djur')).toBe(false);
+  });
+
   it('puts each book in its first matching section, with a catch-all', () => {
     const books = [book({ language: 'es' }), book({ age_band: 'board' }), book({ age_band: 'adult' })];
     const s = assignSections(books, [

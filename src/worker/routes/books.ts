@@ -2,7 +2,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { AGE_BAND_IDS, SIZE_CLASSES, type Candidate } from '../../shared/types';
-import { recomputePositions, refreshWorkKey } from '../books';
+import { putBackOnShelf, recomputePositions, refreshWorkKey, takeOffShelf } from '../books';
 import { all, first, insertId, parseJson, run } from '../db';
 import type { Env } from '../env';
 import { CandidateBody, workFor } from './review';
@@ -159,8 +159,11 @@ function dbValue(v: unknown): unknown {
 books.patch('/books/:id', async (c) => {
   const id = Number(c.req.param('id'));
   const body = BookPatch.parse(await c.req.json());
-  const copy = await first<{ work_id: number }>(c.env.DB, 'SELECT work_id FROM copies WHERE id = ?', id);
+  const copy = await first<{ work_id: number; status: string }>(c.env.DB, 'SELECT work_id, status FROM copies WHERE id = ?', id);
   if (!copy) return c.json({ error: 'not found' }, 404);
+  const gone = (s: string | undefined) => s === 'given_away' || s === 'missing';
+  const found = body.status === 'on_shelf' && gone(copy.status);
+  if (found) body.loaned_to = body.loaned_at = null; // it's here, so nobody has it
   const w = WORK_FIELDS.filter((k) => k in body);
   if (w.length) {
     await run(c.env.DB, `UPDATE works SET ${w.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...w.map((k) => dbValue(body[k])), copy.work_id);
@@ -176,6 +179,8 @@ books.patch('/books/:id', async (c) => {
       id,
     );
   }
+  if (gone(body.status)) await takeOffShelf(c.env.DB, id);
+  else if (found) await putBackOnShelf(c.env.DB, id);
   return c.json({ ok: true });
 });
 

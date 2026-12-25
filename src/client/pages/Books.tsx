@@ -14,7 +14,7 @@ import { FilterChips, FilterPanel } from '../components/FilterPanel';
 import { Loading } from '../components/Loading';
 import { SearchBox } from '../components/SearchBox';
 import type { FilterKey } from '../filters';
-import { activeCount, applyFilters, choiceCounts, FILTER_KEYS, filterChoices, isMissing, newSeed, parseDate, parseFilters, shuffled } from '../filters';
+import { activeCount, applyFilters, choiceCounts, FILTER_KEYS, filterChoices, isMissing, newSeed, notGivenAway, parseDate, parseFilters, shuffled } from '../filters';
 
 export { isMissing };
 
@@ -342,7 +342,7 @@ export function BookList({ books, extra, action }: { books: CatalogBook[]; extra
 // ---------------------------------------------------------------- series
 
 function SeriesTab({ books }: { books: CatalogBook[] }) {
-  const groups = useMemo(() => groupSeries(books.map((b) => ({ ...b, id: b.copy_id }))), [books]);
+  const groups = useMemo(() => groupSeries(notGivenAway(books).map((b) => ({ ...b, id: b.copy_id }))), [books]);
   const [open, setOpen] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
   const shown = groups.filter((g) => !filter || g.name.toLowerCase().includes(filter.toLowerCase()));
@@ -359,7 +359,7 @@ function SeriesTab({ books }: { books: CatalogBook[] }) {
               </span>
               <span>{open === g.name ? '▴' : '▾'}</span>
             </button>
-            {g.gaps.length > 0 && <div className="small warn-text">Not in the catalog: #{g.gaps.slice(0, 12).join(', #')}{g.gaps.length > 12 ? '…' : ''}</div>}
+            {g.gaps.length > 0 && <div className="small warn-text">You don’t have: #{g.gaps.slice(0, 12).join(', #')}{g.gaps.length > 12 ? '…' : ''}</div>}
             {open === g.name && <BookList books={g.books} />}
           </li>
         ))}
@@ -374,7 +374,7 @@ function AuthorsTab({ books, onPick }: { books: CatalogBook[]; onPick: (author: 
   const [filter, setFilter] = useState('');
   const authors = useMemo(() => {
     const m = new Map<string, number>();
-    for (const b of books) for (const a of b.authors) m.set(a, (m.get(a) ?? 0) + 1);
+    for (const b of notGivenAway(books)) for (const a of b.authors) m.set(a, (m.get(a) ?? 0) + 1);
     return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   }, [books]);
   const shown = authors.filter(([a]) => !filter || a.toLowerCase().includes(filter.toLowerCase()));

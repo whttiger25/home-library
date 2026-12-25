@@ -4,6 +4,16 @@ import { normalizeTitle, workKey } from '../shared/text';
 import type { Candidate } from '../shared/types';
 import { all, first, insertId, run } from './db';
 
+/** SQL: photo `a` was taken after photo `b` (aliases of photos). Taken in the same second: the later one sent. */
+export const takenAfter = (a: string, b: string) => `(${a}.created_at > ${b}.created_at OR (${a}.created_at = ${b}.created_at AND ${a}.id > ${b}.id))`;
+
+/**
+ * SQL: when a sighting was made: when its photo was taken, or for a book placed by hand, when it was
+ * placed. (seen_at is when the photo was read, which can be much later.) `p` is the placements alias.
+ */
+const sightedAt = (p: string) =>
+  `COALESCE(CASE WHEN ${p}.crop_id IS NOT NULL THEN (SELECT sx.created_at FROM photos sx WHERE sx.id = ${p}.photo_id) END, ${p}.seen_at)`;
+
 export async function findOrCreateWork(db: D1Database, c: Candidate): Promise<{ id: number; created: boolean }> {
   const key = workKey(c.title, c.authors);
   const existing =
@@ -71,7 +81,8 @@ async function sameTitleIgnoringMissingAuthor(db: D1Database, c: Candidate): Pro
 /**
  * Link a placement to a work. On a rescan, reuse the copy that was previously seen on the same
  * bookcase, or one that has gone missing from elsewhere, so notes and ratings survive and
- * moved books are not duplicated.
+ * moved books are not duplicated. A book marked given away, missing or loaned, or on the wishlist, is
+ * here after all: the mark is cleared, and kept on the sighting (back_from) for Changes.
  */
 export async function linkPlacement(db: D1Database, placementId: number, workId: number): Promise<number | null> {
   const p = await first<{ id: number; shelf_id: number; photo_id: number | null; part: Part | null; current: number; match_state: string }>(
@@ -86,9 +97,12 @@ export async function linkPlacement(db: D1Database, placementId: number, workId:
 
   // A copy of this work last seen on the same bookcase by an older photo (still current there, or no
   // longer placed anywhere), not yet claimed by this photo.
-  const reuse = await first<{ copy_id: number; old_id: number }>(
+  const reuse = await first<{ copy_id: number; old_id: number; old_current: number; old_retired: number | null; newer_photo: number | null }>(
     db,
-    `SELECT old.copy_id AS copy_id, old.id AS old_id
+    `SELECT old.copy_id AS copy_id, old.id AS old_id, old.current AS old_current, old.retired_by_photo AS old_retired,
+            -- set when that sighting is from a photo taken after this one (an old photo, read late)
+            (SELECT n.id FROM photos n JOIN photos me ON me.id = ?
+              WHERE old.current = 1 AND old.crop_id IS NOT NULL AND n.id = old.photo_id AND ${takenAfter('n', 'me')}) AS newer_photo
        FROM placements old
        JOIN copies c ON c.id = old.copy_id
        JOIN shelves s_old ON s_old.id = old.shelf_id
@@ -102,8 +116,10 @@ export async function linkPlacement(db: D1Database, placementId: number, workId:
       -- Prefer: the copy last seen on this very shelf; then one that isn't on any shelf right now
       -- (it went missing, or was taken from here); only then one still recorded on another shelf
       -- of this bookcase, which may well still be there (e.g. a second copy of the same book).
-      ORDER BY (old.shelf_id = ? AND old.current = 1) DESC, (old.current = 0) DESC, (old.shelf_id = ?) DESC, old.seen_at DESC
+      -- A copy you gave away comes last: a book you still have is likelier.
+      ORDER BY (old.shelf_id = ? AND old.current = 1) DESC, (c.status = 'given_away'), (old.current = 0) DESC, (old.shelf_id = ?) DESC, old.seen_at DESC
       LIMIT 1`,
+    p.photo_id ?? -1,
     p.shelf_id,
     workId,
     p.photo_id ?? -1,
@@ -114,6 +130,19 @@ export async function linkPlacement(db: D1Database, placementId: number, workId:
     p.shelf_id,
   );
 
+  // A newer photo has this book on another shelf: that's where it is. This sighting is only history.
+  if (reuse?.newer_photo) {
+    const settled = await run(
+      db,
+      `UPDATE placements SET copy_id = ?, match_state = 'matched', current = 0, retired_by_photo = ?
+        WHERE id = ? AND current = 1 AND match_state IN (${LINKABLE.map((s) => `'${s}'`).join(', ')})`,
+      reuse.copy_id,
+      reuse.newer_photo,
+      placementId,
+    );
+    return settled.meta.changes ? reuse.copy_id : null;
+  }
+
   // Otherwise: a copy of this work that isn't on any shelf right now (moved from another bookcase,
   // or marked missing / loaned and now back). Most recently seen first.
   const moved = reuse
@@ -121,7 +150,7 @@ export async function linkPlacement(db: D1Database, placementId: number, workId:
     : await first<{ copy_id: number }>(
         db,
         `SELECT c.id AS copy_id FROM copies c
-          WHERE c.work_id = ? AND c.status IN ('on_shelf', 'missing', 'loaned')
+          WHERE c.work_id = ? AND c.status IN ('on_shelf', 'missing', 'loaned', 'wishlist')
             AND NOT EXISTS (SELECT 1 FROM placements x WHERE x.copy_id = c.id AND x.current = 1)
             AND NOT EXISTS (SELECT 1 FROM placements mine WHERE mine.photo_id = ? AND mine.copy_id = c.id)
           ORDER BY (SELECT MAX(seen_at) FROM placements y WHERE y.copy_id = c.id) DESC
@@ -131,13 +160,16 @@ export async function linkPlacement(db: D1Database, placementId: number, workId:
       );
 
   let copyId: number;
-  let retired: { id: number; was: number | null } | null = null;
+  let retired: { id: number; was: number | null } | null = null; // the sighting this one takes over from
   let created = false;
   if (reuse) {
     copyId = reuse.copy_id;
-    const old = await first<{ retired_by_photo: number | null }>(db, 'SELECT retired_by_photo FROM placements WHERE id = ?', reuse.old_id);
-    retired = { id: reuse.old_id, was: old?.retired_by_photo ?? null };
-    await run(db, 'UPDATE placements SET current = 0, retired_by_photo = COALESCE(retired_by_photo, ?) WHERE id = ?', p.photo_id, reuse.old_id);
+    // Only one still current: a book already off the shelf (e.g. given away) must stay off it if this
+    // photo is deleted.
+    if (reuse.old_current) {
+      retired = { id: reuse.old_id, was: reuse.old_retired };
+      await run(db, 'UPDATE placements SET current = 0, retired_by_photo = COALESCE(retired_by_photo, ?) WHERE id = ?', p.photo_id, reuse.old_id);
+    }
   } else if (moved) {
     copyId = moved.copy_id;
   } else {
@@ -165,13 +197,45 @@ export async function linkPlacement(db: D1Database, placementId: number, workId:
     // (The older sighting both jobs retired stays retired: the earlier job's sighting replaced it.)
     return own;
   }
-  // Seen on a shelf, so it's here (a loaned or missing book has come back).
-  await run(
+  // Seen on a shelf, so it's here: loaned, missing or given away no longer, nor still to be bought.
+  const c = await first<{ status: string; wishlist: number }>(db, 'SELECT status, wishlist FROM copies WHERE id = ?', copyId);
+  const was = c && ['given_away', 'missing', 'loaned'].includes(c.status) ? c.status : c?.wishlist || c?.status === 'wishlist' ? 'wishlist' : null;
+  if (was) {
+    await db.batch([
+      db.prepare("UPDATE copies SET status = 'on_shelf', wishlist = 0, loaned_to = NULL, loaned_at = NULL, updated_at = datetime('now') WHERE id = ?").bind(copyId),
+      db.prepare('UPDATE placements SET back_from = ? WHERE id = ?').bind(was, placementId),
+    ]);
+  }
+  return copyId;
+}
+
+/** A book marked given away or missing: it's no longer on its shelf. */
+export async function takeOffShelf(db: D1Database, copyId: number): Promise<void> {
+  const shelves = await all<{ shelf_id: number }>(db, 'SELECT DISTINCT shelf_id FROM placements WHERE copy_id = ? AND current = 1', copyId);
+  await run(db, 'UPDATE placements SET current = 0 WHERE copy_id = ? AND current = 1', copyId);
+  await recomputePositions(db, shelves.map((s) => s.shelf_id));
+}
+
+/**
+ * "It's back" / "Found it": the book goes back to the place it was taken from, so a mark made by
+ * mistake is easily undone. Not if a photo has shown that shelf without it since: then nobody knows
+ * where it is until it's next seen.
+ */
+export async function putBackOnShelf(db: D1Database, copyId: number): Promise<void> {
+  const last = await first<{ id: number; shelf_id: number; current: number; retired_by_photo: number | null; seen_since: number }>(
     db,
-    "UPDATE copies SET status = 'on_shelf', loaned_to = NULL, loaned_at = NULL, updated_at = datetime('now') WHERE id = ? AND status IN ('missing', 'loaned')",
+    `SELECT p.id, p.shelf_id, p.current, p.retired_by_photo,
+            EXISTS (SELECT 1 FROM photos n JOIN photo_crops c ON c.photo_id = n.id AND c.shelf_idx = s.idx AND c.status = 'done'
+                     WHERE n.bookcase_id = s.bookcase_id AND n.status = 'ready' AND n.id != COALESCE(p.photo_id, -1) AND n.created_at > ${sightedAt('p')}
+                       AND (n.part = 'whole' OR COALESCE(p.part, 'whole') = 'whole' OR n.part = p.part)) AS seen_since
+       FROM placements p JOIN shelves s ON s.id = p.shelf_id
+      WHERE p.copy_id = ? AND p.match_state NOT IN ('not_book', 'duplicate')
+      ORDER BY p.current DESC, ${sightedAt('p')} DESC, p.photo_id DESC, p.id DESC LIMIT 1`,
     copyId,
   );
-  return copyId;
+  if (!last || last.current || last.retired_by_photo || last.seen_since) return;
+  await run(db, 'UPDATE placements SET current = 1 WHERE id = ?', last.id);
+  await recomputePositions(db, [last.shelf_id]);
 }
 
 /**

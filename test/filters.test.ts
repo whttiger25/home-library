@@ -44,6 +44,17 @@ describe('Find filters', () => {
     expect(titles(applyFilters(books, emptyFilters()))).toBe('abcde');
   });
 
+  it('leaves out books given away, unless that is ticked', () => {
+    const all = [...books, book({ title: 'g', status: 'given_away', language: 'sv', wishlist: true })];
+    expect(titles(applyFilters(all, emptyFilters()))).toBe('abcde');
+    expect(titles(applyFilters(all, with_({ language: ['sv'] })))).toBe('bc');
+    expect(titles(applyFilters(all, with_({ status: ['given_away'] })))).toBe('g');
+    expect(titles(applyFilters(all, with_({ status: ['given_away', 'loaned'], language: ['sv', 'en'] })))).toBe('eg');
+    // Its own count shows, and no other choice counts it.
+    expect(choiceCounts(all, emptyFilters(), 'status', ['given_away', 'wishlist', 'loaned'])).toEqual(new Map([['given_away', 1], ['wishlist', 0], ['loaned', 1]]));
+    expect(choiceCounts(all, emptyFilters(), 'language', ['sv']).get('sv')).toBe(2);
+  });
+
   it('handles choices that are not plain fields', () => {
     expect(titles(applyFilters(books, with_({ cover: ['missing'] })))).toBe('c');
     expect(titles(applyFilters(books, with_({ cover: ['missing', 'has'] })))).toBe('abcde');

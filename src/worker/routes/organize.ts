@@ -64,7 +64,7 @@ organize.get('/outgrown', async (c) => {
        LEFT JOIN placements p ON p.id = (SELECT id FROM placements y WHERE y.copy_id = c.id AND y.current = 1 ORDER BY y.seen_at DESC LIMIT 1)
        LEFT JOIN (SELECT shelf_id, MAX(position) AS shelf_total FROM placements WHERE current = 1 AND match_state NOT IN ('not_book', 'duplicate') GROUP BY shelf_id) st ON st.shelf_id = p.shelf_id
        LEFT JOIN shelves s ON s.id = p.shelf_id LEFT JOIN bookcases b ON b.id = s.bookcase_id LEFT JOIN rooms r ON r.id = b.room_id
-      WHERE c.status NOT IN ('given_away') ORDER BY r.name, b.name, s.idx, p.position`,
+      WHERE c.status NOT IN ('given_away', 'wishlist') AND c.wishlist = 0 ORDER BY r.name, b.name, s.idx, p.position`,
   );
   const books = rows
     .map((r) => ({ ...r, authors: parseJson<string[]>(r.authors, []), outgrown: outgrown(r.age_band, age) }))

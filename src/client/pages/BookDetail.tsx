@@ -166,6 +166,18 @@ export function BookDetail() {
           </>
         )}
         {s.location && <PhotoAge seenAt={s.location.seen_at} />}
+        {(s.status === 'on_shelf' || s.status === 'loaned') && !d.copy.wishlist && (
+          <div className="row wrap">
+            <span className="small muted" style={{ width: '100%' }}>
+              Not here any more?
+            </span>
+            {([['given_away', 'Given away'], ['missing', 'Missing']] as const).map(([status, label]) => (
+              <button key={status} disabled={saving} onClick={() => change(() => api(`/books/${id}`, { method: 'PATCH', json: { status } }))}>
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       <section className="card stack">

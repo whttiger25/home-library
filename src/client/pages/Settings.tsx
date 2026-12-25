@@ -4,6 +4,7 @@ import { MODELS, SPINE_PROMPTS, TASKS, variantLabel, type ModelId, type SpinePro
 import type { Me } from '../App';
 import { api } from '../api';
 import { clearCatalog } from '../catalog';
+import { clearUnsent, unsentCount } from '../scanQueue';
 import { parseMoney } from '../format';
 import { Loading, messageOf, useLoad } from '../components/Loading';
 
@@ -163,9 +164,12 @@ export function Settings({ me, onChange }: { me: Me; onChange: () => void }) {
         <button
           onClick={async () => {
             setSignOutError(null);
+            const n = unsentCount();
+            if (n && !confirm(`${n === 1 ? 'A photo hasn’t' : `${n} photos haven’t`} been sent yet (see Scan). Signing out deletes ${n === 1 ? 'it' : 'them'} from this phone. Sign out anyway?`)) return;
             try {
               await api('/logout', { method: 'POST' });
-              clearCatalog(); // don't leave the book list on a phone that's signed out
+              clearCatalog(); // don't leave the book list, or photos, on a phone that's signed out
+              await clearUnsent();
               onChange();
             } catch (e) {
               setSignOutError(`Still signed in. ${messageOf(e)}`);

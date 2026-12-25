@@ -8,7 +8,7 @@ import { hasPersonal, recomputePositions } from '../books';
 import { callClaude, imageBlock } from '../claude';
 import { all, ensureShelves, first, inIds, insertId, jsonIds, parseJson, run } from '../db';
 import type { Env } from '../env';
-import { queueMatching, queueSections, resumeReading } from '../pipeline';
+import { queueSections, readingSameShelf, resumeReading, shelvesReadSince, stalled, startWaiting, waiting } from '../pipeline';
 import { LayoutSchema, ParseScopeSchema, layoutPrompt, parseScopePrompt } from '../prompts';
 
 export const scan = new Hono<{ Bindings: Env }>();
@@ -47,7 +47,7 @@ scan.post('/scan/parse', async (c) => {
  * Insert a photo with an id that has never been used before. SQLite would otherwise hand a
  * deleted newest photo's id to the next one, and its stored images live under that id.
  */
-async function insertPhoto(db: D1Database, bookcaseId: number, scope: string, part: Part, description: string | null, width: number, height: number): Promise<number> {
+async function insertPhoto(db: D1Database, p: { bookcaseId: number; scope: string; part: Part; description: string | null; width: number; height: number; clientId: string | null; agoSeconds: number }): Promise<number> {
   for (let attempt = 0; attempt < 5; attempt++) {
     const row = await first<{ next: number }>(
       db,
@@ -57,8 +57,10 @@ async function insertPhoto(db: D1Database, bookcaseId: number, scope: string, pa
     try {
       await db.batch([
         db
-          .prepare("INSERT INTO photos (id, bookcase_id, scope, part, description, key_work, width, height, status) VALUES (?, ?, ?, ?, ?, '', ?, ?, 'uploaded')")
-          .bind(id, bookcaseId, scope, part, description, width, height),
+          .prepare(
+            "INSERT INTO photos (id, bookcase_id, scope, part, description, key_work, width, height, status, client_id, created_at) VALUES (?, ?, ?, ?, ?, '', ?, ?, 'uploaded', ?, datetime('now', ?))",
+          )
+          .bind(id, p.bookcaseId, p.scope, p.part, p.description, p.width, p.height, p.clientId, `-${p.agoSeconds} seconds`),
         db.prepare("INSERT INTO settings (key, value) VALUES ('last_photo_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(String(id)),
       ]);
       return id;
@@ -72,6 +74,8 @@ async function insertPhoto(db: D1Database, bookcaseId: number, scope: string, pa
 
 async function resolveBookcase(db: D1Database, f: Record<string, string>): Promise<number> {
   let roomId = Number(f.room_id) || null;
+  // A photo kept on the phone may name a room deleted since: then go by the names.
+  if (roomId && !(await first(db, 'SELECT id FROM rooms WHERE id = ?', roomId))) roomId = null;
   if (!roomId) {
     const name = (f.room_name ?? '').trim();
     if (!name) throw new Error('room is required');
@@ -103,12 +107,19 @@ scan.post('/photos', async (c) => {
   const height = Number(fields.height);
   if (!width || !height) return c.json({ error: 'width/height missing' }, 400);
 
-  const bookcaseId = await resolveBookcase(c.env.DB, fields);
+  // Sent before, but the phone never got the answer: carry on with that one.
+  const clientId = /^[0-9a-f-]{36}$/.test(fields.client_id ?? '') ? fields.client_id : null;
+  const had = clientId ? await first<{ id: number; bookcase_id: number; status: string; key_work: string }>(c.env.DB, 'SELECT id, bookcase_id, status, key_work FROM photos WHERE client_id = ?', clientId) : null;
+  if (had?.key_work) return c.json({ id: had.id, bookcase_id: had.bookcase_id, status: had.status });
+
+  const bookcaseId = had?.bookcase_id ?? (await resolveBookcase(c.env.DB, fields));
   const shelves = parseJson<number[]>(fields.shelves, []).filter((n) => Number.isInteger(n) && n >= 1);
   const scope = fields.whole === 'true' || shelves.length === 0 ? 'all' : shelves;
 
   const part: Part = isPart(fields.part) ? fields.part : 'whole';
-  const id = await insertPhoto(c.env.DB, bookcaseId, JSON.stringify(scope), part, fields.description ?? null, width, height);
+  // How long the photo waited on the phone, so that it counts as taken when it was, not when it arrived.
+  const agoSeconds = Math.round(Math.min(Math.max(Number(fields.waited_ms) || 0, 0), 365 * 86_400_000) / 1000);
+  const id = had?.id ?? (await insertPhoto(c.env.DB, { bookcaseId, scope: JSON.stringify(scope), part, description: fields.description ?? null, width, height, clientId, agoSeconds }));
   const keyWork = `photos/${id}/work.jpg`;
   await c.env.PHOTOS.put(keyWork, work.stream(), { httpMetadata: { contentType: 'image/jpeg' } });
   let keyOriginal: string | null = null;
@@ -117,8 +128,25 @@ scan.post('/photos', async (c) => {
     await c.env.PHOTOS.put(keyOriginal, original.stream(), { httpMetadata: { contentType: original.type || 'image/jpeg' } });
   }
   await run(c.env.DB, 'UPDATE photos SET key_work = ?, key_original = ? WHERE id = ?', keyWork, keyOriginal, id);
-  return c.json({ id, bookcase_id: bookcaseId });
+  return c.json({ id, bookcase_id: bookcaseId, status: 'uploaded' });
 });
+
+// ---------------------------------------------------------------- an older photo, read after a newer one
+
+const NOT_NEEDED = 'A newer photo of this shelf has been read since, so this older one isn’t needed.';
+
+/** Which of the shelves a photo is of have been read since from a newer photo, and whether that's all of them. */
+async function readSince(db: D1Database, photo: { id: number; bookcase_id: number; scope: string }): Promise<{ shelves: number[]; all: boolean }> {
+  const since = await shelvesReadSince(db, photo.id);
+  if (!since.size) return { shelves: [], all: false };
+  const scope = parseJson<'all' | number[]>(photo.scope, 'all');
+  const mine = scope === 'all' ? (await all<{ idx: number }>(db, 'SELECT idx FROM shelves WHERE bookcase_id = ?', photo.bookcase_id)).map((s) => s.idx) : scope;
+  const shelves = mine.filter((s) => since.has(s)).sort((a, b) => a - b);
+  return { shelves, all: shelves.length > 0 && shelves.length === mine.length };
+}
+
+const newerNote = (shelves: number[]) =>
+  shelves.length ? `There’s a newer photo of shelf ${shelves.join(', ')}. Its books stay as they are; this one only adds the other shelves.` : undefined;
 
 scan.post('/photos/:id/layout', async (c) => {
   const db = c.env.DB;
@@ -128,6 +156,10 @@ scan.post('/photos/:id/layout', async (c) => {
   }>(db, 'SELECT * FROM photos WHERE id = ?', id);
   if (!photo) return c.json({ error: 'not found' }, 404);
   if (photo.status !== 'uploaded' && photo.status !== 'layout_done') return c.json({ error: `photo is already ${photo.status}` }, 409);
+  if ((await readSince(db, photo)).all) {
+    await run(db, "UPDATE photos SET status = 'failed', error = ?, updated_at = datetime('now') WHERE id = ?", NOT_NEEDED, id);
+    return c.json({ error: NOT_NEEDED }, 409);
+  }
 
   const bc = await first<{ name: string; room: string }>(
     db,
@@ -220,12 +252,8 @@ scan.put('/photos/:id/crops/:cropId', async (c) => {
   return c.json({ ok: true });
 });
 
-/**
- * SQL: a photo (alias p) still "reading" though nothing has happened for 20 minutes, e.g. a job was
- * lost. A section takes a minute or two to read, so the app then offers Retry.
- */
-const STALLED = `p.status = 'reading' AND p.updated_at < datetime('now', '-20 minutes')
-      AND NOT EXISTS (SELECT 1 FROM placements a WHERE a.photo_id = p.id AND a.seen_at >= datetime('now', '-20 minutes'))`;
+/** SQL: photo p has stopped part-way. One waiting for another photo of the same shelf hasn't. */
+const STALLED = `(${stalled('p')} AND NOT ${waiting})`;
 
 const PROGRESS_SQL = `
   SELECT p.id, p.bookcase_id, b.name AS bookcase, r.name AS room, p.description, p.status, p.error, p.width, p.height, p.created_at, p.part,
@@ -238,7 +266,9 @@ const PROGRESS_SQL = `
     (SELECT COUNT(*) FROM placements WHERE photo_id = p.id AND match_state = 'review') AS review,
     (SELECT COUNT(*) FROM placements WHERE photo_id = p.id AND match_state = 'pending' AND current = 1) AS pending,
     (SELECT COUNT(*) FROM placements WHERE retired_by_photo = p.id) AS replaced,
-    (${STALLED}) AS stalled
+    (SELECT COUNT(*) FROM placements WHERE photo_id = p.id AND back_from IN ('given_away', 'missing', 'loaned')) AS back,
+    (SELECT COUNT(*) FROM placements WHERE photo_id = p.id AND retired_by_photo IS NOT NULL AND match_state = 'pending') AS left_to_newer,
+    ${STALLED} AS stalled, ${waiting} AS waiting
   FROM photos p JOIN bookcases b ON b.id = p.bookcase_id JOIN rooms r ON r.id = b.room_id`;
 
 scan.get('/photos', async (c) => {
@@ -256,24 +286,40 @@ scan.get('/photos/:id', async (c) => {
   return c.json({ photo: { ...photo, scope: parseJson(photo.scope, 'all') }, crops, keys });
 });
 
-/** Retry a photo: re-run failed crops, pick up one that got stuck, or tell the app to redo the layout step. */
+/**
+ * Retry a photo: re-run failed crops, pick up one that got stuck, or tell the app to redo the layout
+ * step. Shelves that a newer photo has shown since are left to that one (and not paid for).
+ */
 scan.post('/photos/:id/retry', async (c) => {
   const db = c.env.DB;
   const id = Number(c.req.param('id'));
-  const photo = await first<{ status: string; stalled: number }>(db, `SELECT p.status, (${STALLED}) AS stalled FROM photos p WHERE p.id = ?`, id);
+  const photo = await first<{ id: number; bookcase_id: number; scope: string; status: string; stalled: number }>(
+    db,
+    `SELECT p.id, p.bookcase_id, p.scope, p.status, ${STALLED} AS stalled FROM photos p WHERE p.id = ?`,
+    id,
+  );
   if (!photo) return c.json({ error: 'not found' }, 404);
-  const crops = await all<{ id: number; status: string; key: string | null }>(db, 'SELECT id, status, key FROM photo_crops WHERE photo_id = ?', id);
-  const failed = crops.filter((x) => x.status === 'failed' && x.key);
+  const crops = await all<{ id: number; shelf_idx: number; status: string; key: string | null }>(db, 'SELECT id, shelf_idx, status, key FROM photo_crops WHERE photo_id = ?', id);
   if (crops.length === 0 || crops.some((x) => x.status === 'planned')) {
+    const since = await readSince(db, photo);
+    if (since.all) return c.json({ next: 'not_needed', note: NOT_NEEDED });
     await run(db, "UPDATE photos SET status = 'uploaded', error = NULL WHERE id = ?", id);
-    return c.json({ next: 'layout' });
+    return c.json({ next: 'layout', note: newerNote(since.shelves) });
   }
-  if (failed.length === 0 && !photo.stalled) return c.json({ next: 'none' });
+  const since = await shelvesReadSince(db, id);
+  const unread = crops.filter((x) => x.key && (x.status === 'failed' || (photo.stalled && x.status === 'uploaded')));
+  const failed = unread.filter((x) => x.status === 'failed' && !since.has(x.shelf_idx));
+  const skipped = unread.filter((x) => since.has(x.shelf_idx));
+  if (failed.length === 0 && !photo.stalled) return c.json(skipped.length ? { next: 'not_needed', note: NOT_NEEDED } : { next: 'none' });
   await run(db, `UPDATE photo_crops SET status = 'uploaded', error = NULL WHERE ${inIds('id')}`, jsonIds(failed.map((f) => f.id)));
+  await run(db, `UPDATE photo_crops SET status = 'failed', error = 'a newer photo shows this shelf' WHERE ${inIds('id')}`, jsonIds(skipped.map((f) => f.id)));
+  // Counted as starting now, so behind any other photo of the same shelf being read.
   await run(db, "UPDATE photos SET status = 'reading', error = NULL, updated_at = datetime('now') WHERE id = ?", id);
-  if (photo.stalled) await resumeReading(c.env, id, baseUrl(c.req.url)); // the failed sections too
-  else await queueSections(c.env, failed.map((f) => f.id), baseUrl(c.req.url));
-  return c.json({ next: 'reading' });
+  if (photo.stalled) {
+    await resumeReading(c.env, id, baseUrl(c.req.url)); // the failed sections too
+    await startWaiting(c.env, await readingSameShelf(db, id)); // they may have been waiting for this one
+  } else await queueSections(c.env, failed.map((f) => f.id), baseUrl(c.req.url));
+  return c.json({ next: 'reading', note: newerNote([...new Set(skipped.map((x) => x.shelf_idx))].sort((a, b) => a - b)) });
 });
 
 /** Delete a photo and everything it added (e.g. wrong bookcase chosen). */
@@ -282,9 +328,15 @@ scan.delete('/photos/:id', async (c) => {
   const id = Number(c.req.param('id'));
   const copies = await all<{ copy_id: number }>(db, 'SELECT DISTINCT copy_id FROM placements WHERE photo_id = ? AND copy_id IS NOT NULL', id);
   const shelves = await all<{ shelf_id: number }>(db, 'SELECT DISTINCT shelf_id FROM placements WHERE photo_id = ? OR retired_by_photo = ?', id, id);
-  // Spines this photo replaced before they were matched: they go back in the queue below.
-  const unmatched = (await all<{ id: number }>(db, "SELECT id FROM placements WHERE retired_by_photo = ? AND match_state = 'pending'", id)).map((r) => r.id);
+  const sameShelf = await readingSameShelf(db, id); // they may be waiting for this one
+  // Photos with spines this one replaced before they were matched: those go back in the queue below.
+  const unmatched = (await all<{ photo_id: number }>(db, "SELECT DISTINCT photo_id FROM placements WHERE retired_by_photo = ? AND match_state = 'pending' AND photo_id IS NOT NULL", id)).map((r) => r.photo_id);
+  // Marks this photo cleared by seeing the book, put back unless it's been seen (or placed) since.
+  const cleared = (was: string) => `id IN (SELECT p.copy_id FROM placements p WHERE p.photo_id = ? AND p.back_from = '${was}'
+      AND NOT EXISTS (SELECT 1 FROM placements x WHERE x.copy_id = p.copy_id AND (x.id > p.id OR x.current = 1) AND x.photo_id IS NOT p.photo_id))`;
   await db.batch([
+    db.prepare(`UPDATE copies SET status = 'given_away' WHERE status = 'on_shelf' AND ${cleared('given_away')}`).bind(id),
+    db.prepare(`UPDATE copies SET wishlist = 1 WHERE ${cleared('wishlist')}`).bind(id),
     db.prepare('DELETE FROM comparison_runs WHERE comparison_id IN (SELECT id FROM comparisons WHERE photo_id = ?)').bind(id),
     db.prepare('DELETE FROM comparisons WHERE photo_id = ?').bind(id),
     db.prepare('DELETE FROM review_items WHERE photo_id = ?').bind(id),
@@ -323,7 +375,7 @@ scan.delete('/photos/:id', async (c) => {
   }
   await run(db, 'DELETE FROM works WHERE NOT EXISTS (SELECT 1 FROM copies WHERE work_id = works.id)');
   await recomputePositions(db, shelves.map((s) => s.shelf_id));
-  if (unmatched.length) await queueMatching(c.env, unmatched);
+  await startWaiting(c.env, [...new Set([...unmatched, ...sameShelf])]);
   const listed = await c.env.PHOTOS.list({ prefix: `photos/${id}/` });
   if (listed.objects.length) await c.env.PHOTOS.delete(listed.objects.map((o) => o.key));
   return c.json({ ok: true });

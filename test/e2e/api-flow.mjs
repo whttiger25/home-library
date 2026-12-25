@@ -303,7 +303,7 @@ cat = (await call('/catalog')).books;
 const back = cat.find((x) => x.copy_id === thomasCopy);
 check(back.status === 'on_shelf' && !back.loaned_to && back.location?.bookcase === 'Bookcase #2', 'same copy, matched from your catalog, back on a shelf, loan cleared');
 ch = await call(`/photos/${p2c.id}/changes`);
-check(ch.moved.some((m) => m.copy_id === thomasCopy && m.from.bookcase === 'Bookcase #1' && m.to.bookcase === 'Bookcase #2'), 'changes show it moved from Bookcase #1 to Bookcase #2');
+check(ch.back.some((m) => m.copy_id === thomasCopy && m.was === 'loaned' && m.to.bookcase === 'Bookcase #2') && !ch.moved.some((m) => m.copy_id === thomasCopy), 'changes list it as back again, now on Bookcase #2');
 
 console.log('phase 2: "still here"');
 const p2d = await scanPhoto('Bookcase #2 Living room, shelf 1', 1799);
@@ -478,6 +478,25 @@ const afterGive = (await call('/catalog')).books;
 check(afterGive.find((b) => b.copy_id === giveBook.copy_id).status === 'given_away' && !afterGive.find((b) => b.copy_id === giveBook.copy_id).location, 'given-away book is off the shelf');
 check(afterGive.find((b) => b.copy_id === keepBook.copy_id).status === 'on_shelf', 'a kept book is never removed');
 check(!(await call('/outgrown')).books.some((b) => b.copy_id === giveBook.copy_id), 'gone book leaves the outgrown list');
+
+console.log('two photos of one shelf at the same time');
+const before8 = (await call('/catalog')).books.length;
+const [s8a, s8b] = await Promise.all([scanPhoto('Bookcase #8 in Den, shelf 1', 1777), scanPhoto('Bookcase #8 in Den, shelf 1', 1777)]);
+check(s8a.photo.status === 'ready' && s8b.photo.status === 'ready', 'both photos finish');
+const in8 = async () => (await call('/catalog')).books.filter((b) => b.location?.bookcase === 'Bookcase #8');
+check((await call('/catalog')).books.length === before8 + 5 && (await in8()).length === 5, 'its 5 books are recorded once each');
+
+console.log('a given-away book turns up again');
+const holes = (await in8()).find((b) => b.title === 'Holes');
+await call(`/books/${holes.copy_id}`, { method: 'PATCH', json: { status: 'given_away' } });
+check((await in8()).length === 4, 'marked on its own page: off the shelf');
+await call(`/books/${holes.copy_id}`, { method: 'PATCH', json: { status: 'on_shelf' } });
+check((await in8()).find((b) => b.copy_id === holes.copy_id)?.location.position === holes.location.position, 'marked by mistake: back in its place');
+await call(`/books/${holes.copy_id}`, { method: 'PATCH', json: { status: 'given_away' } });
+const s8c = await scanPhoto('Bookcase #8 in Den, shelf 1', 1777);
+ch = await call(`/photos/${s8c.id}/changes`);
+check(ch.back.length === 1 && ch.back[0].copy_id === holes.copy_id && ch.back[0].was === 'given_away' && ch.unchanged === 4, 'seen in a new photo: listed as back again');
+check((await in8()).find((b) => b.copy_id === holes.copy_id)?.status === 'on_shelf', 'and on its shelf');
 
 // ------------------------------------------------------------------ view-only password
 console.log('view-only access');

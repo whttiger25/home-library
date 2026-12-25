@@ -68,7 +68,9 @@ export function matches(b: CatalogBook, key: FilterKey, v: string): boolean {
         case 'loaned':
           return b.status === 'loaned';
         case 'wishlist':
-          return b.wishlist;
+          return b.wishlist && b.status !== 'given_away';
+        case 'given_away':
+          return b.status === 'given_away';
         case 'not_seen':
           // It was on a shelf once: not a wishlist book, nor one never given a place.
           return !b.location && b.status === 'on_shelf' && !b.wishlist && !!b.last_seen;
@@ -80,11 +82,18 @@ export function matches(b: CatalogBook, key: FilterKey, v: string): boolean {
   }
 }
 
-/** Books matching every category (any choice within one); `except` leaves one category out, for its counts. */
+/** Books you still have, or want: all but those given away. */
+export const notGivenAway = (books: CatalogBook[]) => books.filter((b) => b.status !== 'given_away');
+
+/**
+ * Books matching every category (any choice within one); `except` leaves one category out, for its
+ * counts. Books you gave away are left out unless Status › Given away is ticked.
+ */
 export function applyFilters(books: CatalogBook[], f: Filters, except?: FilterKey): CatalogBook[] {
   const keys = FILTER_KEYS.filter((k) => k !== except && f[k].length > 0);
-  if (!keys.length) return books;
-  return books.filter((b) => keys.every((k) => f[k].some((v) => matches(b, k, v))));
+  const from = except === 'status' || f.status.includes('given_away') ? books : notGivenAway(books);
+  if (!keys.length) return from;
+  return from.filter((b) => keys.every((k) => f[k].some((v) => matches(b, k, v))));
 }
 
 /**
@@ -132,6 +141,7 @@ const STATUS: [string, string][] = [
   ['wishlist', 'Wishlist'],
   ['not_seen', 'Not seen in latest photo'],
   ['missing', 'Missing (30+ days)'],
+  ['given_away', 'Given away'],
 ];
 
 const pairs = (xs: [string, string][]): Choice[] => xs.map(([value, label]) => ({ value, label }));

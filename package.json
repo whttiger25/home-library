@@ -9,6 +9,7 @@
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
     "test": "vitest run",
+    "backup:check": "node --no-warnings scripts/restore-backup.ts",
     "db:migrate:local": "wrangler d1 migrations apply home-library --local",
     "db:migrate:remote": "wrangler d1 migrations apply home-library --remote",
     "deploy": "npm run build && wrangler d1 migrations apply home-library --remote && wrangler deploy"

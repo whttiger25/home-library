@@ -134,7 +134,10 @@ export interface PhotoProgress {
   review: number;
   pending: number;
   replaced: number; // > 0 when this photo was a rescan
+  back: number; // books it saw that were marked given away, missing or loaned
+  left_to_newer: number; // spines not matched because a newer photo shows that shelf
   stalled: number; // 1 when it's still "reading" but nothing has happened for a while
+  waiting: number; // 1 while another photo of the same shelf has to finish first
   part: 'whole' | 'left' | 'right';
   duplicates: number; // books also in the other half's photo, counted once
 }

@@ -194,7 +194,7 @@ find.post('/ask', async (c) => {
 
 type Loc = { room: string; bookcase: string; shelf: number; position: number | null };
 
-/** What a photo changed: books added, moved (with where from), not seen again, and unchanged. */
+/** What a photo changed: books added, moved (with where from), back again, not seen again, and unchanged. */
 find.get('/photos/:id/changes', async (c) => {
   const db = c.env.DB;
   const id = Number(c.req.param('id'));
@@ -203,9 +203,9 @@ find.get('/photos/:id/changes', async (c) => {
 
   const LOC = `s.idx AS shelf, b.name AS bookcase, r.name AS room`;
   const JOINS = `JOIN shelves s ON s.id = p.shelf_id JOIN bookcases b ON b.id = s.bookcase_id JOIN rooms r ON r.id = b.room_id`;
-  const seen = await all<{ placement_id: number; current: number; copy_id: number; work_id: number; separate_copy: number; title: string; position: number | null; shelf_id: number } & Loc>(
+  const seen = await all<{ placement_id: number; back_from: string | null; current: number; copy_id: number; work_id: number; separate_copy: number; title: string; position: number | null; shelf_id: number } & Loc>(
     db,
-    `SELECT p.id AS placement_id, p.current, p.copy_id, c.work_id, c.separate_copy, w.title, p.position, p.shelf_id, ${LOC}
+    `SELECT p.id AS placement_id, p.back_from, p.current, p.copy_id, c.work_id, c.separate_copy, w.title, p.position, p.shelf_id, ${LOC}
        FROM placements p ${JOINS} JOIN copies c ON c.id = p.copy_id JOIN works w ON w.id = c.work_id
       WHERE p.photo_id = ? AND p.crop_id IS NOT NULL AND p.copy_id IS NOT NULL
       ORDER BY s.idx, p.position`,
@@ -228,11 +228,13 @@ find.get('/photos/:id/changes', async (c) => {
 
   const added: unknown[] = [];
   const moved: unknown[] = [];
+  const cameBack: unknown[] = [];
   let unchanged = 0;
   for (const s of seen) {
     const before = prevByCopy.get(s.copy_id);
     const here = { room: s.room, bookcase: s.bookcase, shelf: s.shelf, position: s.position };
-    if (!before) added.push({ copy_id: s.copy_id, title: s.title, to: here });
+    if (s.back_from && s.back_from !== 'wishlist') cameBack.push({ copy_id: s.copy_id, title: s.title, was: s.back_from, from: before ?? null, to: here });
+    else if (!before) added.push({ copy_id: s.copy_id, title: s.title, to: here });
     else if (before.shelf_id !== s.shelf_id) moved.push({ copy_id: s.copy_id, title: s.title, from: before, to: here });
     else unchanged++;
   }
@@ -279,6 +281,7 @@ find.get('/photos/:id/changes', async (c) => {
     photo,
     added,
     moved,
+    back: cameBack,
     unchanged,
     possible_moves: possibleMoves,
     not_seen: await Promise.all(
@@ -340,8 +343,8 @@ find.post('/copies/:id/merge', async (c) => {
     db
       .prepare(`UPDATE copies SET ${fill.map((f) => `${f} = COALESCE(${f}, ?)`).join(', ')}, tags = ?, updated_at = datetime('now') WHERE id = ?`)
       .bind(...fill.map((f) => (d[f] as unknown) ?? null), JSON.stringify(tags), keep),
-    // Seen on a shelf now, so it's back: no longer missing or out on loan.
-    ...(seenNow ? [db.prepare("UPDATE copies SET status = 'on_shelf', loaned_to = NULL, loaned_at = NULL WHERE id = ?").bind(keep)] : []),
+    // Seen on a shelf now, so it's here: not missing, out on loan or still to be bought.
+    ...(seenNow ? [db.prepare("UPDATE copies SET status = 'on_shelf', wishlist = 0, loaned_to = NULL, loaned_at = NULL WHERE id = ?").bind(keep)] : []),
     db.prepare('DELETE FROM copies WHERE id = ?').bind(duplicate),
   ]);
   if (shelves.length) await recomputePositions(db, shelves);
